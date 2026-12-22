@@ -11,19 +11,76 @@
   };
 
   var toastTimer = null;
+  var erudaBootstrapped = false;
 
-  function loadDebugConsoleIfNeeded() {
-    var debugParam = new URLSearchParams(window.location.search).get('debug') === '1';
-    if ((!window.APP_CONFIG || !window.APP_CONFIG.DEBUG_MODE) && !debugParam) {
+  /**
+   * Checks whether Eruda debug console should be enabled for the current session/user.
+   */
+  function shouldEnableDebugConsole(userObj) {
+    var cfg = window.APP_CONFIG || {};
+    if (cfg.DEBUG_MODE === true) {
+      return true;
+    }
+
+    try {
+      var params = new URLSearchParams(window.location.search);
+      if (params.get('debug') === '1') {
+        return true;
+      }
+    } catch (err) {
+      // Ignore URLSearchParams errors
+    }
+
+    var tgUser = userObj || (state.tg && state.tg.initDataUnsafe ? state.tg.initDataUnsafe.user : null);
+    if (!tgUser) {
+      return false;
+    }
+
+    var rawUsername = String(tgUser.username || '').replace(/^@/, '').trim().toLowerCase();
+    var allowedUsernames = Array.isArray(cfg.DEBUG_USERNAMES) ? cfg.DEBUG_USERNAMES : [];
+    if (rawUsername) {
+      for (var i = 0; i < allowedUsernames.length; i++) {
+        var allowedName = String(allowedUsernames[i] || '').replace(/^@/, '').trim().toLowerCase();
+        if (allowedName && allowedName === rawUsername) {
+          return true;
+        }
+      }
+    }
+
+    var rawId = String(tgUser.id || tgUser.tg_id || '').trim();
+    var allowedIds = Array.isArray(cfg.DEBUG_TG_IDS) ? cfg.DEBUG_TG_IDS : [];
+    if (rawId) {
+      for (var j = 0; j < allowedIds.length; j++) {
+        if (String(allowedIds[j]).trim() === rawId) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Dynamically loads and initializes Eruda console for allowed developer accounts only.
+   */
+  function loadDebugConsoleIfNeeded(userObj) {
+    if (erudaBootstrapped || !shouldEnableDebugConsole(userObj)) {
       return;
     }
+    erudaBootstrapped = true;
+
+    if (window.eruda) {
+      window.eruda.init();
+      return;
+    }
+
     var script = document.createElement('script');
     script.src = 'https://cdn.jsdelivr.net/npm/eruda';
     script.async = true;
     script.onload = function () {
       if (window.eruda) {
         window.eruda.init();
-        console.log('[BeautyBooking] Eruda active, v' + window.APP_CONFIG.APP_VERSION);
+        console.log('[BeautyOkno] Eruda active, v' + (window.APP_CONFIG && window.APP_CONFIG.APP_VERSION));
       }
     };
     document.head.appendChild(script);
@@ -119,6 +176,18 @@
       .replace(/"/g, '&quot;');
   }
 
+  /**
+   * Opens a Telegram link reliably on iOS, Android and Desktop WebApps.
+   */
+  function openTelegramUrl(url) {
+    var tg = state.tg || (window.Telegram && window.Telegram.WebApp);
+    if (tg && typeof tg.openTelegramLink === 'function') {
+      tg.openTelegramLink(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
   async function copyText(text) {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -197,6 +266,7 @@
     try {
       var authRes = await window.API.authCheck();
       state.user = authRes.user;
+      loadDebugConsoleIfNeeded(state.user);
       state.startParam = resolveStartParam(authRes.start_param);
 
       var clientMatch = /^m_(\d+)$/.exec(state.startParam);
@@ -220,6 +290,7 @@
   window.AppUI = {
     showToast: showToast,
     copyText: copyText,
+    openTelegramUrl: openTelegramUrl,
     escapeHtml: escapeHtml,
     openModal: openModal,
     closeModal: closeModal,
@@ -229,8 +300,8 @@
   };
 
   document.addEventListener('DOMContentLoaded', function () {
-    loadDebugConsoleIfNeeded();
     initTelegramWebApp();
+    loadDebugConsoleIfNeeded();
     bindGlobalEvents();
     bootstrap();
   });

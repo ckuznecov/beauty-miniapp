@@ -688,24 +688,8 @@
       ? ''
       : '<p class="form-hint" style="margin-bottom:8px;">Нажмите «Сохранить график», чтобы активировать рабочие дни для клиентов.</p>';
 
-    var limitBannerHtml = '';
-    var pu = masterState.planUsage;
-    if (pu && !pu.is_pro && pu.limit_reached) {
-      limitBannerHtml =
-        '<div class="alert-banner alert-banner--danger">' +
-          '<b>Лимит бесплатного тарифа исчерпан (' + pu.used_this_month + '/' + pu.monthly_limit + ').</b> ' +
-          'Новые онлайн-записи приостановлены до нового месяца. Ручное добавление записей продолжает работать.' +
-        '</div>';
-    } else if (pu && !pu.is_pro && pu.used_this_month >= Math.max(1, pu.monthly_limit - 3)) {
-      limitBannerHtml =
-        '<div class="alert-banner alert-banner--warn">' +
-          'На бесплатном тарифе использовано <b>' + pu.used_this_month + ' из ' + pu.monthly_limit + '</b> онлайн-записей в этом месяце (осталось ' + pu.remaining + ').' +
-        '</div>';
-    }
-
     var container = document.getElementById('master-content');
     container.innerHTML =
-      limitBannerHtml +
       '<div class="card">' +
         '<div class="card__header">' +
           '<h2 class="card__title">Свободные окна (7 дней)</h2>' +
@@ -954,24 +938,8 @@
       return '<option value="' + min + '"' + selected + '>' + label + '</option>';
     }).join('');
 
-    var limitBannerHtml = '';
-    var pu = masterState.planUsage;
-    if (pu && !pu.is_pro && pu.limit_reached) {
-      limitBannerHtml =
-        '<div class="alert-banner alert-banner--danger">' +
-          '<b>Лимит бесплатного тарифа исчерпан (' + pu.used_this_month + '/' + pu.monthly_limit + ').</b> ' +
-          'Новые онлайн-записи приостановлены до нового месяца. Ручное добавление записей продолжает работать.' +
-        '</div>';
-    } else if (pu && !pu.is_pro && pu.used_this_month >= Math.max(1, pu.monthly_limit - 3)) {
-      limitBannerHtml =
-        '<div class="alert-banner alert-banner--warn">' +
-          'На бесплатном тарифе использовано <b>' + pu.used_this_month + ' из ' + pu.monthly_limit + '</b> онлайн-записей в этом месяце (осталось ' + pu.remaining + ').' +
-        '</div>';
-    }
-
     var container = document.getElementById('master-content');
     container.innerHTML =
-      limitBannerHtml +
       '<div class="card">' +
         '<div class="card__header">' +
           '<h2 class="card__title">Ссылка для клиентов</h2>' +
@@ -1028,18 +996,24 @@
       plan_until: m.plan_until || ''
     };
 
+    var proBtnHtml =
+      '<div class="btn-stack">' +
+        '<button type="button" class="btn btn--primary" id="btn-connect-pro">Подключить Pro</button>' +
+      '</div>';
+
     if (pu.is_pro) {
       var untilLine = pu.plan_until ? ('Действует до ' + esc(pu.plan_until) + '.') : 'Активен без ограничений по сроку.';
       return (
         '<div class="card">' +
           '<div class="card__header">' +
-            '<h2 class="card__title">Тариф и лимиты</h2>' +
+            '<h2 class="card__title">Тариф и лимит</h2>' +
             '<span class="badge badge--success">PRO</span>' +
           '</div>' +
           '<p class="card__text">Безлимитные онлайн-записи, автонапоминания за 24ч и 2ч, подпись сервиса скрыта. ' + untilLine + '</p>' +
           '<div class="info-list">' +
             '<div class="info-row"><span class="info-row__label">Онлайн-записей в этом месяце</span><span class="info-row__value">' + pu.used_this_month + ' (безлимит)</span></div>' +
           '</div>' +
+          proBtnHtml +
         '</div>'
       );
     }
@@ -1068,11 +1042,20 @@
             ? 'Лимит на этот месяц исчерпан. Отменённые и ручные записи не расходуют лимит.'
             : ('Осталось ' + pu.remaining + ' онлайн-записей в этом месяце. Отменённые и ручные записи не расходуют лимит. На экране подтверждения клиента показывается подпись сервиса.')) +
         '</p>' +
+        proBtnHtml +
       '</div>'
     );
   }
 
   function bindProfileEvents(personalLink) {
+    var proBtn = document.getElementById('btn-connect-pro');
+    if (proBtn) {
+      proBtn.addEventListener('click', function () {
+        var supportUrl = window.buildSupportLink();
+        window.AppUI.openTelegramUrl(supportUrl);
+      });
+    }
+
     document.getElementById('btn-copy-master-link').addEventListener('click', function () {
       window.AppUI.copyText(personalLink);
     });
@@ -1149,24 +1132,8 @@
         '</div>'
       : '<div class="service-list">' + list.map(renderServiceCard).join('') + '</div>';
 
-    var limitBannerHtml = '';
-    var pu = masterState.planUsage;
-    if (pu && !pu.is_pro && pu.limit_reached) {
-      limitBannerHtml =
-        '<div class="alert-banner alert-banner--danger">' +
-          '<b>Лимит бесплатного тарифа исчерпан (' + pu.used_this_month + '/' + pu.monthly_limit + ').</b> ' +
-          'Новые онлайн-записи приостановлены до нового месяца. Ручное добавление записей продолжает работать.' +
-        '</div>';
-    } else if (pu && !pu.is_pro && pu.used_this_month >= Math.max(1, pu.monthly_limit - 3)) {
-      limitBannerHtml =
-        '<div class="alert-banner alert-banner--warn">' +
-          'На бесплатном тарифе использовано <b>' + pu.used_this_month + ' из ' + pu.monthly_limit + '</b> онлайн-записей в этом месяце (осталось ' + pu.remaining + ').' +
-        '</div>';
-    }
-
     var container = document.getElementById('master-content');
     container.innerHTML =
-      limitBannerHtml +
       '<div class="card">' +
         '<div class="card__header">' +
           '<div>' +

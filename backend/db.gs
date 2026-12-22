@@ -160,6 +160,46 @@ function normalizeDateCell(val) {
   return String(val).trim();
 }
 
+function normalizeTimestampCell(val) {
+  if (!val) {
+    return '';
+  }
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  }
+  var str = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+    return str;
+  }
+  var parsed = new Date(str);
+  if (!isNaN(parsed.getTime())) {
+    return Utilities.formatDate(parsed, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  }
+  return str;
+}
+
+/**
+ * Extracts YYYY-MM from Date object, ISO string, or JS Date.toString() value.
+ */
+function extractYearMonth(val) {
+  if (!val) {
+    return '';
+  }
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM');
+  }
+  var str = String(val).trim();
+  var isoMatch = /^(\d{4}-\d{2})/.exec(str);
+  if (isoMatch) {
+    return isoMatch[1];
+  }
+  var parsed = new Date(str);
+  if (!isNaN(parsed.getTime())) {
+    return Utilities.formatDate(parsed, APP_CONFIG.TIMEZONE, 'yyyy-MM');
+  }
+  return '';
+}
+
 function normalizeTimeCell(val) {
   if (!val) {
     return '';
@@ -336,7 +376,7 @@ function serializeMaster(row) {
     buffer_min: Number(row.buffer_min) || 0,
     plan: String(row.plan || 'free'),
     plan_until: normalizeDateCell(row.plan_until),
-    created_at: String(row.created_at || '')
+    created_at: normalizeTimestampCell(row.created_at)
   };
 }
 
@@ -361,7 +401,7 @@ function isMasterProActive(master) {
 function countMonthlyOnlineBookings(masterId, monthStr, preloadedRows) {
   var targetMaster = String(masterId);
   var targetMonth = monthStr || currentMonthStr();
-  var rows = preloadedRows || readSheetObjects('bookings');
+  var rows = Array.isArray(preloadedRows) ? preloadedRows : readSheetObjects('bookings');
   var count = 0;
 
   for (var i = 0; i < rows.length; i++) {
@@ -375,11 +415,7 @@ function countMonthlyOnlineBookings(masterId, monthStr, preloadedRows) {
     if (!isNumericIdStr(r.client_tg_id)) {
       continue;
     }
-    var createdStr = normalizeDateCell(r.created_at);
-    var recMonth = createdStr.length >= 7
-      ? createdStr.slice(0, 7)
-      : normalizeDateCell(r.date).slice(0, 7);
-
+    var recMonth = extractYearMonth(r.created_at) || extractYearMonth(r.date);
     if (recMonth === targetMonth) {
       count++;
     }
@@ -466,7 +502,7 @@ function upsertMasterProfile(tgUser, profileData) {
       buffer_min: bufferMin,
       plan: existing ? String(existing.plan || 'free') : 'free',
       plan_until: existing ? normalizeDateCell(existing.plan_until) : '',
-      created_at: existing && existing.created_at ? String(existing.created_at) : nowIso()
+      created_at: existing && existing.created_at ? normalizeTimestampCell(existing.created_at) : nowIso()
     };
 
     if (existing) {
@@ -814,7 +850,7 @@ function serializeBooking(row) {
     status: String(row.status || 'confirmed'),
     reminded_24h: toBool(row.reminded_24h, false),
     reminded_2h: toBool(row.reminded_2h, false),
-    created_at: String(row.created_at || '')
+    created_at: normalizeTimestampCell(row.created_at)
   };
 }
 

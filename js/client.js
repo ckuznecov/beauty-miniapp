@@ -91,9 +91,21 @@
     }
     document.getElementById('client-header-sub').textContent =
       subParts.length > 0 ? subParts.join(' · ') : 'Выберите услугу и удобное время';
+
+    var badgeEl = document.getElementById('client-header-badge');
+    if (badgeEl) {
+      if (clientState.bookingLimitReached) {
+        badgeEl.textContent = 'Пауза';
+        badgeEl.className = 'badge badge--muted';
+      } else {
+        badgeEl.textContent = 'Онлайн';
+        badgeEl.className = 'badge badge--success';
+      }
+    }
   }
 
   function render() {
+    updateHeader();
     var container = document.getElementById('client-content');
     var activeCount = getActiveMyBookingsCount();
     var myLabel = activeCount > 0 ? ('Мои записи (' + activeCount + ')') : 'Мои записи';

@@ -6,7 +6,7 @@ function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.5.0-mvp',
+    version: '1.5.1-mvp',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -113,7 +113,7 @@ function handleMasterBootstrap(tgUser) {
   var ensured = getOrCreateMaster(tgUser);
   var todayStr = todayDateStr();
   var bookings = getBookingsByMasterId(tgUser.id);
-  var planUsage = getMasterPlanUsage(ensured.master, bookings);
+  var planUsage = getMasterPlanUsage(ensured.master);
 
   return {
     ok: true,
@@ -137,7 +137,7 @@ function handleMasterGetBookings(tgUser) {
   var bookings = getBookingsByMasterId(tgUser.id);
   return {
     ok: true,
-    plan_usage: getMasterPlanUsage(ensured.master, bookings),
+    plan_usage: getMasterPlanUsage(ensured.master),
     bookings: bookings,
     booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
     client_notes: getClientNotesMap(tgUser.id),
@@ -161,7 +161,7 @@ function handleMasterUpdateBookingStatus(tgUser, data) {
   return {
     ok: true,
     booking: res.booking,
-    plan_usage: getMasterPlanUsage(masterObj, bookings),
+    plan_usage: getMasterPlanUsage(masterObj),
     bookings: bookings,
     booked_slots: getActiveBookingSlots(tgUser.id, todayStr)
   };
@@ -175,7 +175,7 @@ function handleMasterCreateManualBooking(tgUser, data) {
   return {
     ok: true,
     booking: created,
-    plan_usage: getMasterPlanUsage(masterObj, bookings),
+    plan_usage: getMasterPlanUsage(masterObj),
     bookings: bookings,
     booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
     client_notes: getClientNotesMap(tgUser.id)
@@ -270,6 +270,7 @@ function handleClientBootstrap(tgUser, data) {
     },
     show_viral_badge: !planUsage.is_pro,
     booking_limit_reached: planUsage.limit_reached,
+    plan_usage: planUsage,
     services: getServicesByMasterId(masterId, true),
     schedules: getSchedulesByMasterId(masterId),
     booked_slots: getActiveBookingSlots(masterId, todayStr),
@@ -294,6 +295,7 @@ function handleClientCreateBooking(tgUser, data) {
     booking: created.booking,
     show_viral_badge: !planUsage.is_pro,
     booking_limit_reached: planUsage.limit_reached,
+    plan_usage: planUsage,
     booked_slots: getActiveBookingSlots(created.master.tg_id, todayStr),
     my_bookings: getClientBookingsForMaster(created.master.tg_id, tgUser.id),
     server_today: todayStr,
@@ -314,6 +316,7 @@ function handleClientCancelBooking(tgUser, data) {
     booking: cancelled.booking,
     show_viral_badge: !planUsage.is_pro,
     booking_limit_reached: planUsage.limit_reached,
+    plan_usage: planUsage,
     booked_slots: getActiveBookingSlots(masterId, todayStr),
     my_bookings: getClientBookingsForMaster(masterId, tgUser.id),
     server_today: todayStr,
