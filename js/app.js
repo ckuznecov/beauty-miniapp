@@ -1,5 +1,5 @@
 /**
- * BeautyBooking TMA - Application Bootstrap, Theme Sync & Router
+ * BeautyBooking TMA - Application Bootstrap, Theme Sync, Modal & Router
  */
 (function () {
   var state = {
@@ -7,9 +7,7 @@
     user: null,
     role: 'master',
     startParam: '',
-    targetMasterId: '',
-    isRegisteredMaster: false,
-    activeTab: 'bookings'
+    targetMasterId: ''
   };
 
   var toastTimer = null;
@@ -27,7 +25,7 @@
     script.onload = function () {
       if (window.eruda) {
         window.eruda.init();
-        console.log('[BeautyBooking] Eruda debug console active, v' + window.APP_CONFIG.APP_VERSION);
+        console.log('[BeautyBooking] Eruda active, v' + window.APP_CONFIG.APP_VERSION);
       }
     };
     document.head.appendChild(script);
@@ -80,9 +78,6 @@
     return String(fromQuery || fromTg || serverStartParam || '').trim();
   }
 
-  /**
-   * Switches visible screen by ID.
-   */
   function showScreen(screenId) {
     var screens = document.querySelectorAll('.screen');
     for (var i = 0; i < screens.length; i++) {
@@ -107,6 +102,21 @@
     toastTimer = setTimeout(function () {
       toastEl.classList.remove('toast--visible');
     }, 2400);
+  }
+
+  function openModal(title, bodyHtml) {
+    var backdrop = document.getElementById('modal-backdrop');
+    document.getElementById('modal-title').textContent = title || '';
+    document.getElementById('modal-body').innerHTML = bodyHtml || '';
+    backdrop.classList.add('modal-backdrop--open');
+    backdrop.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeModal() {
+    var backdrop = document.getElementById('modal-backdrop');
+    backdrop.classList.remove('modal-backdrop--open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    document.getElementById('modal-body').innerHTML = '';
   }
 
   function escapeHtml(str) {
@@ -148,55 +158,7 @@
   }
 
   /**
-   * Renders diagnostic Master shell (replaced by master.js tabs in Update 3+).
-   */
-  function renderMasterShell() {
-    var user = state.user;
-    var displayName = [user.first_name, user.last_name].filter(Boolean).join(' ') || 'Мастер';
-    var personalLink = window.buildMasterBookingLink(user.tg_id);
-
-    document.getElementById('master-header-sub').textContent =
-      displayName + (user.username ? ' (@' + user.username + ')' : '');
-
-    var tabLabels = {
-      bookings: 'Записи клиентов (будет подключено в Обновлении 6)',
-      schedule: 'График и «Свободные окна» (будет подключено в Обновлении 4)',
-      services: 'Услуги и цены (будет подключено в Обновлении 3)',
-      profile: 'Профиль мастера (будет подключено в Обновлении 3)'
-    };
-
-    var container = document.getElementById('master-content');
-    container.innerHTML =
-      '<div class="card">' +
-        '<h2 class="card__title">Авторизация Telegram пройдена</h2>' +
-        '<p class="card__text">Сервер проверил криптографическую подпись initData и определил вашу роль.</p>' +
-        '<div class="info-list">' +
-          '<div class="info-row"><span class="info-row__label">Telegram ID</span><span class="info-row__value">' + escapeHtml(user.tg_id) + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Режим</span><span class="info-row__value">Кабинет мастера</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Профиль в БД</span><span class="info-row__value">' + (state.isRegisteredMaster ? 'Зарегистрирован' : 'Ещё не заполнен') + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Тема Telegram</span><span class="info-row__value">' + escapeHtml((state.tg && state.tg.colorScheme) || 'light') + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Активная вкладка</span><span class="info-row__value">' + escapeHtml(state.activeTab) + '</span></div>' +
-        '</div>' +
-        '<div class="btn-stack">' +
-          '<button type="button" class="btn btn--primary" id="btn-copy-link">Скопировать ссылку для клиентов</button>' +
-          '<button type="button" class="btn btn--secondary" id="btn-test-ping">Проверить связь с сервером (Ping)</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="card">' +
-        '<h3 class="card__title">Текущий раздел</h3>' +
-        '<p class="card__text">' + escapeHtml(tabLabels[state.activeTab] || '') + '</p>' +
-      '</div>';
-
-    document.getElementById('btn-copy-link').addEventListener('click', function () {
-      copyText(personalLink);
-    });
-
-    document.getElementById('btn-test-ping').addEventListener('click', handlePingTest);
-    showScreen('screen-master');
-  }
-
-  /**
-   * Renders diagnostic Client shell (replaced by client.js booking flow in Update 5).
+   * Placeholder Client shell until Update 5.
    */
   function renderClientShell() {
     var user = state.user;
@@ -206,42 +168,18 @@
     var container = document.getElementById('client-content');
     container.innerHTML =
       '<div class="card">' +
-        '<h2 class="card__title">Клиентский режим активен</h2>' +
-        '<p class="card__text">Приложение открыто по персональной ссылке мастера. Подпись Telegram подтверждена сервером.</p>' +
+        '<h2 class="card__title">Витрина клиента</h2>' +
+        '<p class="card__text">Выбор услуги, свободного времени и подтверждение записи появятся в Обновлении 5.</p>' +
         '<div class="info-list">' +
           '<div class="info-row"><span class="info-row__label">Ваш Telegram ID</span><span class="info-row__value">' + escapeHtml(user.tg_id) + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Режим</span><span class="info-row__value">Витрина клиента</span></div>' +
-          '<div class="info-row"><span class="info-row__label">start_param</span><span class="info-row__value">' + escapeHtml(state.startParam) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Мастер ID</span><span class="info-row__value">' + escapeHtml(state.targetMasterId) + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Тема Telegram</span><span class="info-row__value">' + escapeHtml((state.tg && state.tg.colorScheme) || 'light') + '</span></div>' +
         '</div>' +
-        '<div class="btn-stack">' +
-          '<button type="button" class="btn btn--secondary" id="btn-test-ping">Проверить связь с сервером (Ping)</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="card">' +
-        '<h3 class="card__title">Следующий шаг</h3>' +
-        '<p class="card__text">Выбор услуги, свободных слотов и подтверждение записи появятся в Обновлении 5.</p>' +
       '</div>';
 
-    document.getElementById('btn-test-ping').addEventListener('click', handlePingTest);
     showScreen('screen-client');
   }
 
-  async function handlePingTest(event) {
-    var btn = event.currentTarget;
-    btn.disabled = true;
-    try {
-      var res = await window.API.ping();
-      showToast('Сервер на связи: ' + res.timestamp);
-    } catch (err) {
-      showToast('Ошибка: ' + err.message);
-    } finally {
-      btn.disabled = false;
-    }
-  }
-
-  function bindNavigation() {
+  function bindGlobalEvents() {
     var nav = document.getElementById('master-nav');
     if (nav) {
       nav.addEventListener('click', function (e) {
@@ -249,12 +187,10 @@
         if (!btn) {
           return;
         }
-        state.activeTab = btn.getAttribute('data-tab') || 'bookings';
-        var items = nav.querySelectorAll('.bottom-nav__item');
-        for (var i = 0; i < items.length; i++) {
-          items[i].classList.toggle('bottom-nav__item--active', items[i] === btn);
+        var tab = btn.getAttribute('data-tab') || 'profile';
+        if (window.MasterModule) {
+          window.MasterModule.setTab(tab);
         }
-        renderMasterShell();
       });
     }
 
@@ -262,14 +198,28 @@
     if (retryBtn) {
       retryBtn.addEventListener('click', bootstrap);
     }
+
+    var closeBtn = document.getElementById('modal-close');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', closeModal);
+    }
+
+    var backdrop = document.getElementById('modal-backdrop');
+    if (backdrop) {
+      backdrop.addEventListener('click', function (e) {
+        if (e.target === backdrop) {
+          closeModal();
+        }
+      });
+    }
   }
 
   /**
-   * Main bootstrap routine: checks Telegram context, validates auth on backend, routes user.
+   * Main bootstrap routine: validates Telegram auth, routes to Master or Client.
    */
   async function bootstrap() {
     showScreen('screen-loading');
-    document.getElementById('loading-text').textContent = 'Проверяем авторизацию Telegram…';
+    document.getElementById('loading-text').textContent = 'Загружаем данные…';
 
     var hasInitData = Boolean(state.tg && state.tg.initData);
     if (!hasInitData) {
@@ -283,7 +233,6 @@
     try {
       var authRes = await window.API.authCheck();
       state.user = authRes.user;
-      state.isRegisteredMaster = Boolean(authRes.is_registered_master);
       state.startParam = resolveStartParam(authRes.start_param);
 
       var clientMatch = /^m_(\d+)$/.exec(state.startParam);
@@ -294,11 +243,12 @@
       } else {
         state.role = 'master';
         state.targetMasterId = '';
-        renderMasterShell();
+        await window.MasterModule.init();
+        showScreen('screen-master');
       }
     } catch (err) {
-      console.error('[Bootstrap] Auth failed:', err);
-      showError('Ошибка авторизации', err.message || 'Не удалось связаться с сервером.');
+      console.error('[Bootstrap] Failed:', err);
+      showError('Ошибка загрузки', err.message || 'Не удалось связаться с сервером.');
     }
   }
 
@@ -306,6 +256,8 @@
     showToast: showToast,
     copyText: copyText,
     escapeHtml: escapeHtml,
+    openModal: openModal,
+    closeModal: closeModal,
     getState: function () {
       return state;
     }
@@ -314,7 +266,7 @@
   document.addEventListener('DOMContentLoaded', function () {
     loadDebugConsoleIfNeeded();
     initTelegramWebApp();
-    bindNavigation();
+    bindGlobalEvents();
     bootstrap();
   });
 })();

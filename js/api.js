@@ -76,6 +76,18 @@
     },
     authCheck: function () {
       return request('auth_check', {});
+    },
+    masterBootstrap: function () {
+      return request('master_bootstrap', {});
+    },
+    masterSaveProfile: function (profileData) {
+      return request('master_save_profile', profileData);
+    },
+    masterSaveService: function (serviceData) {
+      return request('master_save_service', serviceData);
+    },
+    masterToggleService: function (serviceId, isActive) {
+      return request('master_toggle_service', { id: serviceId, is_active: isActive });
     }
   };
 })();

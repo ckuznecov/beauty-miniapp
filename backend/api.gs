@@ -9,7 +9,7 @@ function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.0.0',
+    version: '1.1.0',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -43,7 +43,7 @@ function doPost(e) {
     logEvent('ERROR', 'api.doPost', err.message, {
       stack: err.stack
     });
-    return jsonResponse({ ok: false, error: 'Internal server error' });
+    return jsonResponse({ ok: false, error: err.message || 'Internal server error' });
   }
 }
 
@@ -59,26 +59,112 @@ function routeApiAction(action, initData, data) {
     };
   }
 
+  var auth = verifyTelegramInitData(initData);
+  if (!auth.valid) {
+    return { ok: false, error: auth.error };
+  }
+
   if (action === 'auth_check') {
-    var auth = verifyTelegramInitData(initData);
-    if (!auth.valid) {
-      return { ok: false, error: auth.error };
-    }
     var masterRecord = findMasterByTgId(auth.user.id);
     return {
       ok: true,
-      user: {
-        tg_id: String(auth.user.id),
-        username: auth.user.username || '',
-        first_name: auth.user.first_name || '',
-        last_name: auth.user.last_name || ''
-      },
+      user: serializeTgUser(auth.user),
       start_param: auth.start_param,
       is_registered_master: Boolean(masterRecord)
     };
   }
 
+  if (action === 'master_bootstrap') {
+    return handleMasterBootstrap(auth.user);
+  }
+
+  if (action === 'master_save_profile') {
+    return handleMasterSaveProfile(auth.user, data);
+  }
+
+  if (action === 'master_save_service') {
+    return handleMasterSaveService(auth.user, data);
+  }
+
+  if (action === 'master_toggle_service') {
+    return handleMasterToggleService(auth.user, data);
+  }
+
   return { ok: false, error: 'Unknown action: ' + action };
+}
+
+/**
+ * Auto-registers master if needed and returns profile + services list.
+ */
+function handleMasterBootstrap(tgUser) {
+  var ensured = getOrCreateMaster(tgUser);
+  var services = getServicesByMasterId(tgUser.id, false);
+  return {
+    ok: true,
+    master: ensured.master,
+    is_new_master: ensured.created,
+    services: services,
+    free_plan_limit: APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT
+  };
+}
+
+/**
+ * Validates and saves master profile settings.
+ */
+function handleMasterSaveProfile(tgUser, data) {
+  var name = String((data && data.name) || '').trim();
+  if (!name) {
+    return { ok: false, error: 'Укажите ваше имя или название студии' };
+  }
+
+  var savedMaster = upsertMasterProfile(tgUser, data || {});
+  return {
+    ok: true,
+    master: savedMaster
+  };
+}
+
+/**
+ * Creates or updates a master's service and returns refreshed list.
+ */
+function handleMasterSaveService(tgUser, data) {
+  var saved = saveMasterService(tgUser.id, data || {});
+  var services = getServicesByMasterId(tgUser.id, false);
+  return {
+    ok: true,
+    service: saved,
+    services: services
+  };
+}
+
+/**
+ * Enables or hides a master's service and returns refreshed list.
+ */
+function handleMasterToggleService(tgUser, data) {
+  var serviceId = data && data.id ? String(data.id) : '';
+  if (!serviceId) {
+    return { ok: false, error: 'Не указан ID услуги' };
+  }
+
+  var updated = toggleMasterService(tgUser.id, serviceId, data.is_active);
+  var services = getServicesByMasterId(tgUser.id, false);
+  return {
+    ok: true,
+    service: updated,
+    services: services
+  };
+}
+
+/**
+ * Formats Telegram user object for frontend.
+ */
+function serializeTgUser(user) {
+  return {
+    tg_id: String(user.id),
+    username: user.username || '',
+    first_name: user.first_name || '',
+    last_name: user.last_name || ''
+  };
 }
 
 /**

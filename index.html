@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <title>BeautyBooking — Онлайн-запись</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="css/style.css?v=1">
+  <link rel="stylesheet" href="css/style.css?v=2">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -33,17 +33,17 @@
       <header class="app-header">
         <div class="app-header__top">
           <div>
-            <h1 class="app-header__title">Кабинет мастера</h1>
+            <h1 class="app-header__title" id="master-header-title">Кабинет мастера</h1>
             <p class="app-header__subtitle" id="master-header-sub">Загрузка профиля…</p>
           </div>
-          <span class="badge badge--accent" id="master-role-badge">Мастер</span>
+          <span class="badge badge--accent" id="master-plan-badge">Free</span>
         </div>
       </header>
 
       <main class="screen-content" id="master-content"></main>
 
       <nav class="bottom-nav" id="master-nav" aria-label="Навигация мастера">
-        <button type="button" class="bottom-nav__item bottom-nav__item--active" data-tab="bookings">
+        <button type="button" class="bottom-nav__item" data-tab="bookings">
           <span class="bottom-nav__icon">📋</span>
           <span class="bottom-nav__label">Записи</span>
         </button>
@@ -77,12 +77,24 @@
       <main class="screen-content" id="client-content"></main>
     </section>
 
+    <!-- Reusable Bottom-Sheet Modal -->
+    <div id="modal-backdrop" class="modal-backdrop" aria-hidden="true">
+      <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-sheet__header">
+          <h2 class="modal-sheet__title" id="modal-title"></h2>
+          <button type="button" class="icon-btn" id="modal-close" aria-label="Закрыть">✕</button>
+        </div>
+        <div class="modal-sheet__body" id="modal-body"></div>
+      </div>
+    </div>
+
     <!-- Toast Notification -->
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="js/config.js?v=1"></script>
-  <script src="js/api.js?v=1"></script>
-  <script src="js/app.js?v=1"></script>
+  <script src="js/config.js?v=2"></script>
+  <script src="js/api.js?v=2"></script>
+  <script src="js/master.js?v=2"></script>
+  <script src="js/app.js?v=2"></script>
 </body>
 </html>
