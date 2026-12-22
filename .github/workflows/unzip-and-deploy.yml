@@ -1,0 +1,76 @@
+name: Auto Unzip and Deploy Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  unzip-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip uploaded archives
+        shell: bash
+        run: |
+          shopt -s nullglob dotglob
+          ZIPS=(*.zip)
+          if [ ${#ZIPS[@]} -gt 0 ]; then
+            for z in "${ZIPS[@]}"; do
+              echo "Unpacking $z..."
+              rm -rf /tmp/unpack_dir
+              mkdir -p /tmp/unpack_dir
+              unzip -o -q "$z" -d /tmp/unpack_dir
+              rm -rf /tmp/unpack_dir/__MACOSX /tmp/unpack_dir/.github /tmp/unpack_dir/.git
+
+              # Если архив случайно обёрнут в одну лишнюю корневую папку (например update_01/)
+              ITEMS=(/tmp/unpack_dir/*)
+              if [ ${#ITEMS[@]} -eq 1 ] && [ -d "${ITEMS[0]}" ]; then
+                TOP="${ITEMS[0]}"
+                if [ -f "$TOP/index.html" ] || [ -f "$TOP/GEMINI.md" ] || [ -d "$TOP/js" ] || [ -d "$TOP/css" ]; then
+                  cp -rf "$TOP"/. .
+                else
+                  cp -rf /tmp/unpack_dir/. .
+                fi
+              else
+                cp -rf /tmp/unpack_dir/. .
+              fi
+
+              rm -f "$z"
+              rm -rf /tmp/unpack_dir
+            done
+
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Auto-unpack ZIP update"
+              git push
+            fi
+          fi
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
