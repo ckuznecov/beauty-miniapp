@@ -973,3 +973,68 @@ body {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+
+/* Update 6: Master Bookings Filter, Contact Links, Notes & Actions */
+.segmented--3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.segmented--3 .segmented__btn {
+  padding: 8px 6px;
+  font-size: 13px;
+}
+
+.booking-card__time {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.booking-card__client {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin-top: 2px;
+}
+
+.inline-link {
+  color: var(--link);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.client-note-box {
+  background: var(--bg-secondary);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.booking-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.booking-actions .btn--sm {
+  flex: 1 1 auto;
+}
+
+.btn--success {
+  background: rgba(46, 157, 91, 0.14);
+  color: var(--success);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

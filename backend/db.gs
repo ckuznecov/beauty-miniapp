@@ -193,9 +193,6 @@ function getIsoDayOfWeekServer(dateStr) {
   return day === 0 ? 7 : day;
 }
 
-/**
- * One-click database initializer. Creates all 6 sheets with headers and formatting.
- */
 function initDatabase() {
   var ss = getSpreadsheet();
   var sheetNames = Object.keys(DB_SCHEMA);
@@ -206,7 +203,6 @@ function initDatabase() {
     var name = sheetNames[i];
     var headers = DB_SCHEMA[name];
     var sheet = ss.getSheetByName(name);
-
     if (!sheet) {
       sheet = ss.insertSheet(name);
       created.push(name);
@@ -217,7 +213,6 @@ function initDatabase() {
   }
 
   removeEmptyDefaultSheet(ss);
-
   var summary = { created: created, verified: verified, timezone: APP_CONFIG.TIMEZONE };
   logEvent('INFO', 'db.initDatabase', 'Database initialized successfully', summary);
   Logger.log('initDatabase result: ' + JSON.stringify(summary));
@@ -349,10 +344,7 @@ function getOrCreateMaster(tgUser) {
       return { master: serializeMaster(recheck), created: false };
     }
 
-    var defaultName = [tgUser.first_name || '', tgUser.last_name || '']
-      .join(' ')
-      .trim() || 'Мастер';
-
+    var defaultName = [tgUser.first_name || '', tgUser.last_name || ''].join(' ').trim() || 'Мастер';
     var record = {
       tg_id: tgId,
       name: defaultName,
@@ -752,8 +744,7 @@ function getActiveBookingSlots(masterId, fromDateStr) {
     if (String(r.master_id) !== target) {
       continue;
     }
-    var status = String(r.status || '').toLowerCase();
-    if (status === 'cancelled') {
+    if (String(r.status || '').toLowerCase() === 'cancelled') {
       continue;
     }
     var dateVal = normalizeDateCell(r.date);
@@ -761,6 +752,23 @@ function getActiveBookingSlots(masterId, fromDateStr) {
       result.push(serializeBookingSlot(r));
     }
   }
+  return result;
+}
+
+function getBookingsByMasterId(masterId) {
+  var target = String(masterId);
+  var rows = readSheetObjects('bookings');
+  var result = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].master_id) === target) {
+      result.push(serializeBooking(rows[i]));
+    }
+  }
+
+  result.sort(function (a, b) {
+    return (a.date + ' ' + a.start_time).localeCompare(b.date + ' ' + b.start_time);
+  });
   return result;
 }
 
@@ -777,16 +785,36 @@ function getClientBookingsForMaster(masterId, clientTgId) {
   }
 
   result.sort(function (a, b) {
-    var keyA = a.date + ' ' + a.start_time;
-    var keyB = b.date + ' ' + b.start_time;
-    return keyB.localeCompare(keyA);
+    return (b.date + ' ' + b.start_time).localeCompare(a.date + ' ' + a.start_time);
   });
   return result;
 }
 
-/**
- * Atomically validates schedule + slot conflicts and creates a booking inside ScriptLock.
- */
+function hasBookingConflict(rows, masterId, dateStr, startMin, endMin, bufferMin, excludeBookingId) {
+  var buf = Math.max(0, Number(bufferMin) || 0);
+  for (var i = 0; i < rows.length; i++) {
+    var b = rows[i];
+    if (excludeBookingId && String(b.id) === excludeBookingId) {
+      continue;
+    }
+    if (String(b.master_id) !== masterId) {
+      continue;
+    }
+    if (String(b.status || '').toLowerCase() === 'cancelled') {
+      continue;
+    }
+    if (normalizeDateCell(b.date) !== dateStr) {
+      continue;
+    }
+    var bStart = timeStrToMinutes(normalizeTimeCell(b.start_time));
+    var bEnd = timeStrToMinutes(normalizeTimeCell(b.end_time));
+    if (startMin < (bEnd + buf) && (endMin + buf) > bStart) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function createClientBooking(tgUser, payload) {
   var masterId = String((payload && payload.master_id) || '').trim();
   var serviceId = String((payload && payload.service_id) || '').trim();
@@ -842,28 +870,11 @@ function createClientBooking(tgUser, payload) {
       throw new Error('Мастер не работает в выбранное время. Обновите слоты.');
     }
 
-    var bufferMin = Math.max(0, Number(master.buffer_min) || 0);
-    var dayBookings = readSheetObjects('bookings');
-    for (var i = 0; i < dayBookings.length; i++) {
-      var b = dayBookings[i];
-      if (String(b.master_id) !== masterId) {
-        continue;
-      }
-      if (String(b.status || '').toLowerCase() === 'cancelled') {
-        continue;
-      }
-      if (normalizeDateCell(b.date) !== dateStr) {
-        continue;
-      }
-
-      var bStart = timeStrToMinutes(normalizeTimeCell(b.start_time));
-      var bEnd = timeStrToMinutes(normalizeTimeCell(b.end_time));
-      if (startMin < (bEnd + bufferMin) && (endMin + bufferMin) > bStart) {
-        throw new Error('Это время только что заняли. Выберите другой слот.');
-      }
+    var allBookings = readSheetObjects('bookings');
+    if (hasBookingConflict(allBookings, masterId, dateStr, startMin, endMin, master.buffer_min, '')) {
+      throw new Error('Это время только что заняли. Выберите другой слот.');
     }
 
-    var endTime = minutesToTimeStr(endMin);
     var record = {
       id: generateId('bkg'),
       master_id: masterId,
@@ -876,7 +887,7 @@ function createClientBooking(tgUser, payload) {
       client_phone: clientPhone,
       date: dateStr,
       start_time: startTime,
-      end_time: endTime,
+      end_time: minutesToTimeStr(endMin),
       status: 'confirmed',
       reminded_24h: false,
       reminded_2h: false,
@@ -887,21 +898,14 @@ function createClientBooking(tgUser, payload) {
     logEvent('INFO', 'db.createClientBooking', 'Booking created', {
       booking_id: record.id,
       master_id: masterId,
-      client_tg_id: record.client_tg_id,
       date: dateStr,
       start_time: startTime
     });
 
-    return {
-      booking: serializeBooking(record),
-      master: master
-    };
+    return { booking: serializeBooking(record), master: master };
   });
 }
 
-/**
- * Cancels an active booking owned by the requesting Telegram client inside ScriptLock.
- */
 function cancelClientBooking(tgUser, bookingId) {
   var targetId = String(bookingId || '').trim();
   var clientTgId = String(tgUser.id);
@@ -934,8 +938,7 @@ function cancelClientBooking(tgUser, bookingId) {
       var masterRow = findMasterByTgId(updated.master_id);
       logEvent('INFO', 'db.cancelClientBooking', 'Client cancelled booking', {
         booking_id: updated.id,
-        master_id: updated.master_id,
-        client_tg_id: clientTgId
+        master_id: updated.master_id
       });
 
       return {
@@ -944,6 +947,228 @@ function cancelClientBooking(tgUser, bookingId) {
       };
     }
     throw new Error('Запись не найдена');
+  });
+}
+
+/**
+ * Allows master to change booking status (confirmed / completed / cancelled) inside ScriptLock.
+ */
+function updateMasterBookingStatus(masterId, bookingId, nextStatus) {
+  var targetMaster = String(masterId);
+  var targetId = String(bookingId || '').trim();
+  var allowed = ['confirmed', 'completed', 'cancelled'];
+  var status = String(nextStatus || '').trim().toLowerCase();
+
+  if (!targetId || allowed.indexOf(status) === -1) {
+    throw new Error('Некорректные параметры статуса записи');
+  }
+
+  return withScriptLock(function () {
+    var rows = readSheetObjects('bookings');
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (String(r.id) !== targetId) {
+        continue;
+      }
+      if (String(r.master_id) !== targetMaster) {
+        throw new Error('Нет доступа к этой записи');
+      }
+
+      var updated = serializeBooking(r);
+      var prevStatus = String(updated.status || '').toLowerCase();
+      if (prevStatus === status) {
+        var sameMaster = findMasterByTgId(targetMaster);
+        return {
+          booking: updated,
+          prev_status: prevStatus,
+          master: sameMaster ? serializeMaster(sameMaster) : null
+        };
+      }
+
+      if (prevStatus === 'cancelled' && status === 'confirmed') {
+        var sMin = timeStrToMinutes(updated.start_time);
+        var eMin = timeStrToMinutes(updated.end_time);
+        if (hasBookingConflict(rows, targetMaster, updated.date, sMin, eMin, 0, targetId)) {
+          throw new Error('Это время уже занято другой записью');
+        }
+      }
+
+      updated.status = status;
+      updateRowObject('bookings', r._row, updated);
+
+      var masterRow = findMasterByTgId(targetMaster);
+      logEvent('INFO', 'db.updateMasterBookingStatus', 'Status updated by master', {
+        booking_id: targetId,
+        from: prevStatus,
+        to: status
+      });
+
+      return {
+        booking: updated,
+        prev_status: prevStatus,
+        master: masterRow ? serializeMaster(masterRow) : null
+      };
+    }
+    throw new Error('Запись не найдена');
+  });
+}
+
+/**
+ * Allows master to manually create a booking (walk-in or phone client) inside ScriptLock.
+ */
+function createManualMasterBooking(masterId, payload) {
+  var targetMaster = String(masterId);
+  var dateStr = normalizeDateCell(payload && payload.date);
+  var startTime = normalizeTimeCell(payload && payload.start_time);
+  var clientName = String((payload && payload.client_name) || '').trim().slice(0, 80);
+  var clientPhone = String((payload && payload.client_phone) || '').trim().slice(0, 32);
+  var serviceId = String((payload && payload.service_id) || '').trim();
+  var customTitle = String((payload && payload.service_title) || '').trim().slice(0, 100);
+  var price = Number(payload && payload.price);
+  var durationMin = parseInt(payload && payload.duration_min, 10);
+  var noteText = String((payload && payload.note) || '').trim().slice(0, 500);
+
+  if (!isValidDateStr(dateStr) || !isValidTimeStr(startTime)) {
+    throw new Error('Укажите корректную дату и время');
+  }
+  if (!clientName) {
+    throw new Error('Укажите имя клиента');
+  }
+  if (isNaN(durationMin) || durationMin < 10 || durationMin > 600) {
+    throw new Error('Длительность должна быть от 10 до 600 минут');
+  }
+  if (isNaN(price) || price < 0 || price > 1000000) {
+    price = 0;
+  }
+
+  return withScriptLock(function () {
+    var serviceTitle = customTitle;
+    if (serviceId && !serviceTitle) {
+      var services = getServicesByMasterId(targetMaster, false);
+      for (var s = 0; s < services.length; s++) {
+        if (services[s].id === serviceId) {
+          serviceTitle = services[s].title;
+          break;
+        }
+      }
+    }
+    if (!serviceTitle) {
+      throw new Error('Укажите название услуги');
+    }
+
+    var startMin = timeStrToMinutes(startTime);
+    var endMin = startMin + durationMin;
+    if (endMin > 23 * 60 + 59) {
+      throw new Error('Запись не может заканчиваться позже 23:59');
+    }
+
+    var allBookings = readSheetObjects('bookings');
+    if (hasBookingConflict(allBookings, targetMaster, dateStr, startMin, endMin, 0, '')) {
+      throw new Error('На это время уже есть другая активная запись');
+    }
+
+    var record = {
+      id: generateId('bkg'),
+      master_id: targetMaster,
+      service_id: serviceId || 'manual',
+      service_title: serviceTitle,
+      price: Math.round(price),
+      client_tg_id: '',
+      client_username: '',
+      client_name: clientName,
+      client_phone: clientPhone,
+      date: dateStr,
+      start_time: startTime,
+      end_time: minutesToTimeStr(endMin),
+      status: 'confirmed',
+      reminded_24h: true,
+      reminded_2h: true,
+      created_at: nowIso()
+    };
+
+    appendRowObject('bookings', record);
+
+    if (noteText) {
+      var phoneDigits = clientPhone.replace(/\D/g, '');
+      var noteKey = phoneDigits.length >= 6 ? ('phone_' + phoneDigits) : ('bkg_' + record.id);
+      upsertClientNoteUnlocked(targetMaster, noteKey, noteText);
+    }
+
+    logEvent('INFO', 'db.createManualMasterBooking', 'Manual booking created', {
+      booking_id: record.id,
+      master_id: targetMaster,
+      date: dateStr,
+      start_time: startTime
+    });
+
+    return serializeBooking(record);
+  });
+}
+
+/* ============================ CLIENT NOTES ============================ */
+
+function getClientNotesMap(masterId) {
+  var targetMaster = String(masterId);
+  var rows = readSheetObjects('client_notes');
+  var map = {};
+
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].master_id) === targetMaster) {
+      var key = String(rows[i].client_tg_id || '').trim();
+      var text = String(rows[i].note || '').trim();
+      if (key && text) {
+        map[key] = {
+          note: text,
+          updated_at: String(rows[i].updated_at || '')
+        };
+      }
+    }
+  }
+  return map;
+}
+
+function upsertClientNoteUnlocked(masterId, clientKey, noteText) {
+  var targetMaster = String(masterId);
+  var key = String(clientKey || '').trim().slice(0, 64);
+  var cleanNote = String(noteText || '').trim().slice(0, 500);
+  if (!key) {
+    throw new Error('Не указан идентификатор клиента');
+  }
+
+  var rows = readSheetObjects('client_notes');
+  var existing = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].master_id) === targetMaster && String(rows[i].client_tg_id) === key) {
+      existing = rows[i];
+      break;
+    }
+  }
+
+  if (!cleanNote) {
+    if (existing) {
+      getSheet('client_notes').deleteRow(existing._row);
+    }
+    return;
+  }
+
+  var record = {
+    master_id: targetMaster,
+    client_tg_id: key,
+    note: cleanNote,
+    updated_at: nowIso()
+  };
+
+  if (existing) {
+    updateRowObject('client_notes', existing._row, record);
+  } else {
+    appendRowObject('client_notes', record);
+  }
+}
+
+function saveMasterClientNote(masterId, clientKey, noteText) {
+  return withScriptLock(function () {
+    upsertClientNoteUnlocked(masterId, clientKey, noteText);
+    return getClientNotesMap(masterId);
   });
 }
 

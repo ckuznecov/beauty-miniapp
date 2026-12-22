@@ -1,5 +1,5 @@
 /**
- * BeautyBooking TMA - Telegram Bot, Webhook & Instant Booking Notifications
+ * BeautyBooking TMA - Telegram Bot, Webhook & Booking Notifications
  * Requires Script Properties:
  *   BOT_TOKEN   - token from @BotFather
  *   WEBHOOK_URL - deployed GAS Web App /exec URL
@@ -63,9 +63,6 @@ function sendTelegramMessage(chatId, text, replyMarkup, parseMode) {
   return callTelegramApi('sendMessage', payload);
 }
 
-/**
- * One-click webhook installer for smartphone workflow.
- */
 function setupWebhook() {
   var webhookUrl = getConfigProp('WEBHOOK_URL', '');
   if (!webhookUrl) {
@@ -217,6 +214,10 @@ function formatRuDateDots(dateStr) {
   return parts[2] + '.' + parts[1] + '.' + parts[0];
 }
 
+function isNumericTgId(val) {
+  return /^\d+$/.test(String(val || '').trim());
+}
+
 /**
  * Sends instant booking confirmation to client and new-booking alert to master.
  */
@@ -226,8 +227,7 @@ function notifyNewBooking(master, booking) {
     var dateDisplay = formatRuDateDots(booking.date);
     var priceDisplay = Number(booking.price || 0) + ' ₽';
 
-    // 1. Message to Client
-    if (booking.client_tg_id) {
+    if (isNumericTgId(booking.client_tg_id)) {
       var clientLines = [
         '✅ <b>Вы записаны!</b>',
         '',
@@ -253,8 +253,7 @@ function notifyNewBooking(master, booking) {
       }, 'HTML');
     }
 
-    // 2. Message to Master
-    if (master && master.tg_id) {
+    if (master && isNumericTgId(master.tg_id)) {
       var clientContact = escapeTgHtml(booking.client_name);
       if (booking.client_username) {
         clientContact += ' (@' + escapeTgHtml(booking.client_username) + ')';
@@ -289,7 +288,7 @@ function notifyClientCancelledBooking(master, booking) {
   try {
     var dateDisplay = formatRuDateDots(booking.date);
 
-    if (booking.client_tg_id) {
+    if (isNumericTgId(booking.client_tg_id)) {
       var clientMsg =
         '❌ <b>Запись отменена</b>\n\n' +
         'Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
@@ -297,7 +296,7 @@ function notifyClientCancelledBooking(master, booking) {
       sendTelegramMessage(booking.client_tg_id, clientMsg, null, 'HTML');
     }
 
-    if (master && master.tg_id) {
+    if (master && isNumericTgId(master.tg_id)) {
       var who = escapeTgHtml(booking.client_name);
       if (booking.client_username) {
         who += ' (@' + escapeTgHtml(booking.client_username) + ')';
@@ -312,6 +311,54 @@ function notifyClientCancelledBooking(master, booking) {
     }
   } catch (err) {
     logEvent('WARN', 'bot.notifyClientCancelledBooking', 'Notification error: ' + err.message, {
+      booking_id: booking ? booking.id : ''
+    });
+  }
+}
+
+/**
+ * Notifies Telegram client when master cancels or restores their booking.
+ */
+function notifyBookingStatusByMaster(master, booking, prevStatus) {
+  try {
+    if (!booking || !isNumericTgId(booking.client_tg_id)) {
+      return;
+    }
+
+    var baseUrl = getWebAppUrl();
+    var clientUrl = appendQueryParam(baseUrl, 'start_param', 'm_' + (master ? master.tg_id : booking.master_id));
+    var dateDisplay = formatRuDateDots(booking.date);
+    var masterName = master && master.name ? master.name : 'Мастер';
+
+    if (booking.status === 'cancelled') {
+      var cancelMsg =
+        '❌ <b>Мастер отменил запись</b>\n\n' +
+        '👤 Мастер: ' + escapeTgHtml(masterName) + '\n' +
+        '✨ Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
+        '📅 Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + '\n\n' +
+        'Вы можете выбрать другое удобное время по кнопке ниже.';
+      sendTelegramMessage(booking.client_tg_id, cancelMsg, {
+        inline_keyboard: [[
+          { text: '📅 Выбрать другое время', web_app: { url: clientUrl } }
+        ]]
+      }, 'HTML');
+      return;
+    }
+
+    if (booking.status === 'confirmed' && prevStatus === 'cancelled') {
+      var restoreMsg =
+        '✅ <b>Запись снова подтверждена!</b>\n\n' +
+        '👤 Мастер: ' + escapeTgHtml(masterName) + '\n' +
+        '✨ Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
+        '📅 Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time);
+      sendTelegramMessage(booking.client_tg_id, restoreMsg, {
+        inline_keyboard: [[
+          { text: '📋 Мои записи', web_app: { url: clientUrl } }
+        ]]
+      }, 'HTML');
+    }
+  } catch (err) {
+    logEvent('WARN', 'bot.notifyBookingStatusByMaster', 'Notification error: ' + err.message, {
       booking_id: booking ? booking.id : ''
     });
   }

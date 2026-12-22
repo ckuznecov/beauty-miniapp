@@ -1,6 +1,6 @@
 /**
  * BeautyBooking TMA - Master Cabinet Module
- * Tabs: Profile, Services, Schedule (+ Free Windows Generator), Bookings (Update 6).
+ * Tabs: Bookings (+ Manual add & Client Notes), Schedule (+ Free Windows), Services, Profile.
  */
 (function () {
   var SPECIALTY_PRESETS = ['Маникюр', 'Брови', 'Ресницы', 'Шугаринг', 'Барбер'];
@@ -11,11 +11,14 @@
     master: null,
     services: [],
     schedules: [],
+    bookings: [],
     bookedSlots: [],
+    clientNotes: {},
     serverToday: '',
     serverTime: '',
     freePlanLimit: 15,
-    activeTab: 'schedule',
+    activeTab: 'bookings',
+    bookingFilter: 'upcoming', // 'today' | 'upcoming' | 'history'
     weeklyDraft: [],
     freeWinServiceId: '',
     freeWinStepMin: 60
@@ -35,12 +38,25 @@
     });
   }
 
+  function getClientNoteKey(booking) {
+    if (booking.client_tg_id) {
+      return String(booking.client_tg_id);
+    }
+    var digits = String(booking.client_phone || '').replace(/\D/g, '');
+    if (digits.length >= 6) {
+      return 'phone_' + digits;
+    }
+    return 'bkg_' + booking.id;
+  }
+
   async function init() {
     var data = await window.API.masterBootstrap();
     masterState.master = data.master;
     masterState.services = data.services || [];
     masterState.schedules = data.schedules || [];
+    masterState.bookings = data.bookings || [];
     masterState.bookedSlots = data.booked_slots || [];
+    masterState.clientNotes = data.client_notes || {};
     masterState.serverToday = data.server_today || window.BookingUtils.getMoscowNow().date;
     masterState.serverTime = data.server_time || window.BookingUtils.getMoscowNow().time;
     masterState.freePlanLimit = data.free_plan_limit || 15;
@@ -54,8 +70,10 @@
       masterState.activeTab = 'profile';
     } else if (masterState.services.length === 0) {
       masterState.activeTab = 'services';
-    } else {
+    } else if (!hasSavedWeeklySchedule()) {
       masterState.activeTab = 'schedule';
+    } else {
+      masterState.activeTab = 'bookings';
     }
 
     updateHeader();
@@ -85,40 +103,440 @@
   }
 
   function renderActiveTab() {
-    if (masterState.activeTab === 'schedule') {
-      renderScheduleTab();
+    if (masterState.activeTab === 'bookings') {
+      renderBookingsTab();
       return;
     }
-    if (masterState.activeTab === 'profile') {
-      renderProfileTab();
+    if (masterState.activeTab === 'schedule') {
+      renderScheduleTab();
       return;
     }
     if (masterState.activeTab === 'services') {
       renderServicesTab();
       return;
     }
-    renderBookingsPlaceholder();
+    renderProfileTab();
   }
 
-  function renderBookingsPlaceholder() {
-    var container = document.getElementById('master-content');
-    container.innerHTML =
-      '<div class="card empty-state">' +
-        '<div class="empty-state__icon">📋</div>' +
-        '<h2 class="card__title">Записи клиентов</h2>' +
-        '<p class="card__text">Журнал записей, смена статусов и заметки о клиентах появятся в Обновлении 6. Витрину записи для клиентов запустим уже в Обновлении 5.</p>' +
-        '<div class="btn-row">' +
-          '<button type="button" class="btn btn--primary" data-jump="schedule">График и окна</button>' +
-          '<button type="button" class="btn btn--secondary" data-jump="services">Услуги (' + masterState.services.length + ')</button>' +
-        '</div>' +
+  /* ========================== BOOKINGS TAB ========================== */
+
+  function splitBookingsByFilter() {
+    var today = masterState.serverToday;
+    var all = masterState.bookings || [];
+
+    var todayList = all.filter(function (b) {
+      return b.date === today && b.status !== 'cancelled';
+    }).sort(function (a, b) {
+      return a.start_time.localeCompare(b.start_time);
+    });
+
+    var upcomingList = all.filter(function (b) {
+      return b.date >= today && b.status === 'confirmed';
+    }).sort(function (a, b) {
+      return (a.date + ' ' + a.start_time).localeCompare(b.date + ' ' + b.start_time);
+    });
+
+    var historyList = all.filter(function (b) {
+      return b.date < today || b.status === 'cancelled' || b.status === 'completed';
+    }).sort(function (a, b) {
+      return (b.date + ' ' + b.start_time).localeCompare(a.date + ' ' + a.start_time);
+    });
+
+    return { today: todayList, upcoming: upcomingList, history: historyList };
+  }
+
+  function renderBookingsTab() {
+    var buckets = splitBookingsByFilter();
+    var currentList = buckets[masterState.bookingFilter] || [];
+
+    var filterHtml =
+      '<div class="segmented segmented--3" id="booking-filters">' +
+        '<button type="button" class="segmented__btn' + (masterState.bookingFilter === 'today' ? ' segmented__btn--active' : '') + '" data-bfilter="today">Сегодня (' + buckets.today.length + ')</button>' +
+        '<button type="button" class="segmented__btn' + (masterState.bookingFilter === 'upcoming' ? ' segmented__btn--active' : '') + '" data-bfilter="upcoming">Скоро (' + buckets.upcoming.length + ')</button>' +
+        '<button type="button" class="segmented__btn' + (masterState.bookingFilter === 'history' ? ' segmented__btn--active' : '') + '" data-bfilter="history">История (' + buckets.history.length + ')</button>' +
       '</div>';
 
-    var btns = container.querySelectorAll('[data-jump]');
-    for (var i = 0; i < btns.length; i++) {
-      btns[i].addEventListener('click', function (e) {
-        setTab(e.currentTarget.getAttribute('data-jump'));
+    var listHtml = '';
+    if (currentList.length === 0) {
+      var emptyMsg = masterState.bookingFilter === 'today'
+        ? 'На сегодня активных записей нет.'
+        : (masterState.bookingFilter === 'upcoming'
+          ? 'Предстоящих записей пока нет. Поделитесь свободными окнами или добавьте запись вручную.'
+          : 'История записей пока пуста.');
+
+      listHtml =
+        '<div class="card empty-state">' +
+          '<div class="empty-state__icon">📋</div>' +
+          '<h3 class="card__title">Пусто</h3>' +
+          '<p class="card__text">' + esc(emptyMsg) + '</p>' +
+          '<div class="btn-row">' +
+            '<button type="button" class="btn btn--primary" id="btn-empty-manual">+ Записать клиента</button>' +
+            '<button type="button" class="btn btn--secondary" id="btn-empty-windows">Свободные окна</button>' +
+          '</div>' +
+        '</div>';
+    } else {
+      listHtml = '<div class="service-list">' + currentList.map(renderMasterBookingCard).join('') + '</div>';
+    }
+
+    var container = document.getElementById('master-content');
+    container.innerHTML =
+      '<div class="card">' +
+        '<div class="card__header">' +
+          '<div>' +
+            '<h2 class="card__title">Записи клиентов</h2>' +
+            '<p class="card__text">Сегодня: ' + buckets.today.length + ' · Предстоящих: ' + buckets.upcoming.length + '</p>' +
+          '</div>' +
+          '<div class="header-actions">' +
+            '<button type="button" class="icon-btn" id="btn-refresh-bookings" title="Обновить" aria-label="Обновить">↻</button>' +
+            '<button type="button" class="btn btn--primary btn--sm" id="btn-add-manual">+ Записать</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      filterHtml +
+      listHtml;
+
+    bindBookingsEvents();
+  }
+
+  function renderMasterBookingCard(b) {
+    var utils = window.BookingUtils;
+    var isToday = b.date === masterState.serverToday;
+    var dateLabel = isToday ? 'Сегодня' : utils.formatShortDate(b.date);
+    var status = String(b.status || 'confirmed').toLowerCase();
+
+    var badgeHtml = '<span class="badge badge--success">Подтверждена</span>';
+    if (status === 'cancelled') {
+      badgeHtml = '<span class="badge badge--danger">Отменена</span>';
+    } else if (status === 'completed') {
+      badgeHtml = '<span class="badge badge--muted">Завершена</span>';
+    }
+
+    var noteKey = getClientNoteKey(b);
+    var noteObj = masterState.clientNotes[noteKey];
+    var noteHtml = noteObj && noteObj.note
+      ? '<div class="client-note-box">📝 ' + esc(noteObj.note) + '</div>'
+      : '';
+
+    var contactParts = ['<span>👤 <b>' + esc(b.client_name || 'Клиент') + '</b></span>'];
+    if (b.client_username) {
+      contactParts.push(
+        '<a href="https://t.me/' + esc(b.client_username) + '" class="inline-link" data-tg-user="' + esc(b.client_username) + '">@' + esc(b.client_username) + '</a>'
+      );
+    }
+    if (b.client_phone) {
+      var cleanTel = String(b.client_phone).replace(/[^\d+]/g, '');
+      contactParts.push('<a href="tel:' + esc(cleanTel) + '" class="inline-link">📞 ' + esc(b.client_phone) + '</a>');
+    }
+    if (!b.client_tg_id) {
+      contactParts.push('<span class="badge badge--muted">Вручную</span>');
+    }
+
+    var actionBtns = [
+      '<button type="button" class="btn btn--secondary btn--sm" data-note-booking="' + esc(b.id) + '">' + (noteObj ? '📝 Изм. заметку' : '📝 Заметка') + '</button>'
+    ];
+
+    if (status === 'confirmed') {
+      actionBtns.push('<button type="button" class="btn btn--success btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="completed">✓ Завершить</button>');
+      actionBtns.push('<button type="button" class="btn btn--danger btn--sm" data-cancel-master="' + esc(b.id) + '">✕ Отменить</button>');
+    } else if (status === 'cancelled' && b.date >= masterState.serverToday) {
+      actionBtns.push('<button type="button" class="btn btn--success btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="confirmed">↺ Восстановить</button>');
+    }
+
+    return (
+      '<article class="booking-card' + (status === 'cancelled' ? ' booking-card--muted' : '') + '">' +
+        '<div class="booking-card__top">' +
+          '<div>' +
+            '<div class="booking-card__time">' + esc(dateLabel) + ' · ' + esc(b.start_time + '–' + b.end_time) + '</div>' +
+            '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(formatPrice(b.price)) + '</h3>' +
+          '</div>' +
+          badgeHtml +
+        '</div>' +
+        '<div class="booking-card__client">' + contactParts.join('') + '</div>' +
+        noteHtml +
+        '<div class="booking-actions">' + actionBtns.join('') + '</div>' +
+      '</article>'
+    );
+  }
+
+  function bindBookingsEvents() {
+    document.getElementById('booking-filters').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-bfilter]');
+      if (!btn) {
+        return;
+      }
+      masterState.bookingFilter = btn.getAttribute('data-bfilter');
+      renderBookingsTab();
+    });
+
+    document.getElementById('btn-add-manual').addEventListener('click', openManualBookingModal);
+
+    var emptyManual = document.getElementById('btn-empty-manual');
+    if (emptyManual) {
+      emptyManual.addEventListener('click', openManualBookingModal);
+    }
+    var emptyWindows = document.getElementById('btn-empty-windows');
+    if (emptyWindows) {
+      emptyWindows.addEventListener('click', function () { setTab('schedule'); });
+    }
+
+    document.getElementById('btn-refresh-bookings').addEventListener('click', async function (e) {
+      var btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        var res = await window.API.masterGetBookings();
+        masterState.bookings = res.bookings || [];
+        masterState.bookedSlots = res.booked_slots || [];
+        masterState.clientNotes = res.client_notes || {};
+        masterState.serverToday = res.server_today || masterState.serverToday;
+        masterState.serverTime = res.server_time || masterState.serverTime;
+        renderBookingsTab();
+        window.AppUI.showToast('Список записей обновлён');
+      } catch (err) {
+        btn.disabled = false;
+        window.AppUI.showToast('Ошибка: ' + err.message);
+      }
+    });
+
+    var container = document.getElementById('master-content');
+
+    var tgLinks = container.querySelectorAll('[data-tg-user]');
+    for (var t = 0; t < tgLinks.length; t++) {
+      tgLinks[t].addEventListener('click', function (e) {
+        var username = e.currentTarget.getAttribute('data-tg-user');
+        var tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && typeof tg.openTelegramLink === 'function') {
+          e.preventDefault();
+          tg.openTelegramLink('https://t.me/' + username);
+        }
       });
     }
+
+    var noteBtns = container.querySelectorAll('[data-note-booking]');
+    for (var n = 0; n < noteBtns.length; n++) {
+      noteBtns[n].addEventListener('click', function (e) {
+        var id = e.currentTarget.getAttribute('data-note-booking');
+        var b = masterState.bookings.find(function (item) { return item.id === id; });
+        if (b) {
+          openClientNoteModal(b);
+        }
+      });
+    }
+
+    var statusBtns = container.querySelectorAll('[data-status-id]');
+    for (var s = 0; s < statusBtns.length; s++) {
+      statusBtns[s].addEventListener('click', async function (e) {
+        var btn = e.currentTarget;
+        var id = btn.getAttribute('data-status-id');
+        var nextStatus = btn.getAttribute('data-next-status');
+        await applyMasterBookingStatus(id, nextStatus, btn);
+      });
+    }
+
+    var cancelBtns = container.querySelectorAll('[data-cancel-master]');
+    for (var c = 0; c < cancelBtns.length; c++) {
+      cancelBtns[c].addEventListener('click', function (e) {
+        var id = e.currentTarget.getAttribute('data-cancel-master');
+        var b = masterState.bookings.find(function (item) { return item.id === id; });
+        if (b) {
+          openMasterCancelModal(b);
+        }
+      });
+    }
+  }
+
+  async function applyMasterBookingStatus(bookingId, nextStatus, btnEl) {
+    if (btnEl) {
+      btnEl.disabled = true;
+    }
+    try {
+      var res = await window.API.masterUpdateBookingStatus(bookingId, nextStatus);
+      masterState.bookings = res.bookings || masterState.bookings;
+      masterState.bookedSlots = res.booked_slots || masterState.bookedSlots;
+      window.AppUI.closeModal();
+      renderBookingsTab();
+      var labels = { completed: 'Запись завершена', cancelled: 'Запись отменена', confirmed: 'Запись восстановлена' };
+      window.AppUI.showToast(labels[nextStatus] || 'Статус обновлён');
+    } catch (err) {
+      if (btnEl) {
+        btnEl.disabled = false;
+      }
+      window.AppUI.showToast('Ошибка: ' + err.message);
+    }
+  }
+
+  function openMasterCancelModal(booking) {
+    var utils = window.BookingUtils;
+    var notifyNote = booking.client_tg_id
+      ? 'Клиент получит уведомление об отмене в Telegram, а слот снова станет свободным.'
+      : 'Слот снова станет свободным для онлайн-записи.';
+
+    var bodyHtml =
+      '<p class="card__text" style="margin-bottom:8px;">Отменить запись клиента <b>' + esc(booking.client_name) + '</b> на <b>' + esc(booking.service_title) + '</b> (' + esc(utils.formatShortDate(booking.date)) + ' в ' + esc(booking.start_time) + ')?</p>' +
+      '<p class="form-hint" style="margin-bottom:14px;">' + esc(notifyNote) + '</p>' +
+      '<div class="btn-row">' +
+        '<button type="button" class="btn btn--secondary" id="btn-keep-m-bkg">Назад</button>' +
+        '<button type="button" class="btn btn--danger" id="btn-confirm-m-cancel">Отменить запись</button>' +
+      '</div>';
+
+    window.AppUI.openModal('Отмена записи', bodyHtml);
+    document.getElementById('btn-keep-m-bkg').addEventListener('click', window.AppUI.closeModal);
+    document.getElementById('btn-confirm-m-cancel').addEventListener('click', function (e) {
+      e.currentTarget.textContent = 'Отмена…';
+      applyMasterBookingStatus(booking.id, 'cancelled', e.currentTarget);
+    });
+  }
+
+  function openClientNoteModal(booking) {
+    var noteKey = getClientNoteKey(booking);
+    var curNote = (masterState.clientNotes[noteKey] && masterState.clientNotes[noteKey].note) || '';
+
+    var bodyHtml =
+      '<form id="client-note-form">' +
+        '<p class="card__text" style="margin-bottom:10px;">Приватная заметка о клиенте <b>' + esc(booking.client_name) + '</b>. Клиент её не видит.</p>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="cn-text">Заметка (предпочтения, формула краски, аллергия…)</label>' +
+          '<textarea class="textarea" id="cn-text" maxlength="500" placeholder="Например: база жёсткая, любит кофе без сахара, форма мягкий квадрат">' + esc(curNote) + '</textarea>' +
+          '<span class="form-hint">Оставьте поле пустым и сохраните, чтобы удалить заметку.</span>' +
+        '</div>' +
+        '<div class="btn-row">' +
+          '<button type="button" class="btn btn--secondary" id="btn-cancel-note">Отмена</button>' +
+          '<button type="submit" class="btn btn--primary" id="btn-save-note">Сохранить</button>' +
+        '</div>' +
+      '</form>';
+
+    window.AppUI.openModal('Заметка о клиенте', bodyHtml);
+    document.getElementById('btn-cancel-note').addEventListener('click', window.AppUI.closeModal);
+
+    document.getElementById('client-note-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var saveBtn = document.getElementById('btn-save-note');
+      var text = document.getElementById('cn-text').value.trim();
+
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Сохранение…';
+      try {
+        var res = await window.API.masterSaveClientNote(noteKey, text);
+        masterState.clientNotes = res.client_notes || {};
+        window.AppUI.closeModal();
+        renderBookingsTab();
+        window.AppUI.showToast(text ? 'Заметка сохранена' : 'Заметка удалена');
+      } catch (err) {
+        window.AppUI.showToast('Ошибка: ' + err.message);
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Сохранить';
+      }
+    });
+  }
+
+  function openManualBookingModal() {
+    var services = masterState.services || [];
+    var firstSrv = services.length > 0 ? services[0] : null;
+    var defaultTitle = firstSrv ? firstSrv.title : '';
+    var defaultPrice = firstSrv ? firstSrv.price : 1500;
+    var defaultDur = firstSrv ? firstSrv.duration_min : 60;
+
+    var srvOptions = services.map(function (s) {
+      return '<option value="' + esc(s.id) + '">' + esc(s.title) + ' (' + s.duration_min + ' мин · ' + s.price + ' ₽)</option>';
+    }).join('');
+    srvOptions += '<option value="custom">Своя услуга…</option>';
+
+    var formHtml =
+      '<form id="manual-booking-form">' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="mb-service">Услуга</label>' +
+          '<select class="select" id="mb-service">' + srvOptions + '</select>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="mb-title">Название услуги *</label>' +
+          '<input class="input" id="mb-title" type="text" maxlength="100" required value="' + esc(defaultTitle) + '" placeholder="Например: Коррекция бровей">' +
+        '</div>' +
+        '<div class="form-row-2">' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="mb-price">Цена (₽)</label>' +
+            '<input class="input" id="mb-price" type="number" min="0" max="1000000" step="50" value="' + esc(defaultPrice) + '">' +
+          '</div>' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="mb-duration">Длительность (мин) *</label>' +
+            '<input class="input" id="mb-duration" type="number" min="10" max="600" step="5" required value="' + esc(defaultDur) + '">' +
+          '</div>' +
+        '</div>' +
+        '<div class="form-row-2">' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="mb-date">Дата *</label>' +
+            '<input class="input" id="mb-date" type="date" required value="' + esc(masterState.serverToday) + '">' +
+          '</div>' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="mb-time">Время *</label>' +
+            '<input class="input" id="mb-time" type="time" required value="12:00">' +
+          '</div>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="mb-name">Имя клиента *</label>' +
+          '<input class="input" id="mb-name" type="text" maxlength="80" required placeholder="Например: Марина">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="mb-phone">Телефон (необязательно)</label>' +
+          '<input class="input" id="mb-phone" type="tel" maxlength="32" placeholder="+7 (999) 000-00-00">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="mb-note">Заметка о клиенте (необязательно)</label>' +
+          '<input class="input" id="mb-note" type="text" maxlength="300" placeholder="Пожелания, цвет, особенности…">' +
+        '</div>' +
+        '<div class="btn-row">' +
+          '<button type="button" class="btn btn--secondary" id="btn-cancel-mb">Отмена</button>' +
+          '<button type="submit" class="btn btn--primary" id="btn-save-mb">Добавить</button>' +
+        '</div>' +
+      '</form>';
+
+    window.AppUI.openModal('Записать клиента вручную', formHtml);
+
+    document.getElementById('btn-cancel-mb').addEventListener('click', window.AppUI.closeModal);
+
+    document.getElementById('mb-service').addEventListener('change', function (e) {
+      var val = e.currentTarget.value;
+      var found = services.find(function (s) { return s.id === val; });
+      if (found) {
+        document.getElementById('mb-title').value = found.title;
+        document.getElementById('mb-price').value = found.price;
+        document.getElementById('mb-duration').value = found.duration_min;
+      } else {
+        document.getElementById('mb-title').value = '';
+      }
+    });
+
+    document.getElementById('manual-booking-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var saveBtn = document.getElementById('btn-save-mb');
+      var selId = document.getElementById('mb-service').value;
+      var payload = {
+        service_id: selId === 'custom' ? '' : selId,
+        service_title: document.getElementById('mb-title').value.trim(),
+        price: Number(document.getElementById('mb-price').value) || 0,
+        duration_min: parseInt(document.getElementById('mb-duration').value, 10),
+        date: document.getElementById('mb-date').value,
+        start_time: document.getElementById('mb-time').value,
+        client_name: document.getElementById('mb-name').value.trim(),
+        client_phone: document.getElementById('mb-phone').value.trim(),
+        note: document.getElementById('mb-note').value.trim()
+      };
+
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Сохранение…';
+      try {
+        var res = await window.API.masterCreateManualBooking(payload);
+        masterState.bookings = res.bookings || masterState.bookings;
+        masterState.bookedSlots = res.booked_slots || masterState.bookedSlots;
+        masterState.clientNotes = res.client_notes || masterState.clientNotes;
+        masterState.bookingFilter = payload.date === masterState.serverToday ? 'today' : 'upcoming';
+        window.AppUI.closeModal();
+        renderBookingsTab();
+        window.AppUI.showToast('Запись добавлена');
+      } catch (err) {
+        window.AppUI.showToast('Ошибка: ' + err.message);
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Добавить';
+      }
+    });
   }
 
   /* ========================== SCHEDULE TAB ========================== */

@@ -77,6 +77,18 @@
     masterBootstrap: function () {
       return request('master_bootstrap', {});
     },
+    masterGetBookings: function () {
+      return request('master_get_bookings', {});
+    },
+    masterUpdateBookingStatus: function (bookingId, status) {
+      return request('master_update_booking_status', { booking_id: bookingId, status: status });
+    },
+    masterCreateManualBooking: function (bookingData) {
+      return request('master_create_manual_booking', bookingData);
+    },
+    masterSaveClientNote: function (clientKey, note) {
+      return request('master_save_client_note', { client_key: clientKey, note: note });
+    },
     masterSaveProfile: function (profileData) {
       return request('master_save_profile', profileData);
     },

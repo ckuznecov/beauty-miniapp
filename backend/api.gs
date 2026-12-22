@@ -6,7 +6,7 @@ function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.3.0',
+    version: '1.4.0',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -62,6 +62,18 @@ function routeApiAction(action, initData, data) {
   if (action === 'master_bootstrap') {
     return handleMasterBootstrap(auth.user);
   }
+  if (action === 'master_get_bookings') {
+    return handleMasterGetBookings(auth.user);
+  }
+  if (action === 'master_update_booking_status') {
+    return handleMasterUpdateBookingStatus(auth.user, data);
+  }
+  if (action === 'master_create_manual_booking') {
+    return handleMasterCreateManualBooking(auth.user, data);
+  }
+  if (action === 'master_save_client_note') {
+    return handleMasterSaveClientNote(auth.user, data);
+  }
   if (action === 'master_save_profile') {
     return handleMasterSaveProfile(auth.user, data);
   }
@@ -106,10 +118,64 @@ function handleMasterBootstrap(tgUser) {
     is_new_master: ensured.created,
     services: getServicesByMasterId(tgUser.id, false),
     schedules: getSchedulesByMasterId(tgUser.id),
+    bookings: getBookingsByMasterId(tgUser.id),
     booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
+    client_notes: getClientNotesMap(tgUser.id),
     server_today: todayStr,
     server_time: nowTimeStr(),
     free_plan_limit: APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT
+  };
+}
+
+function handleMasterGetBookings(tgUser) {
+  var todayStr = todayDateStr();
+  return {
+    ok: true,
+    bookings: getBookingsByMasterId(tgUser.id),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
+    client_notes: getClientNotesMap(tgUser.id),
+    server_today: todayStr,
+    server_time: nowTimeStr()
+  };
+}
+
+function handleMasterUpdateBookingStatus(tgUser, data) {
+  var bookingId = String((data && data.booking_id) || '').trim();
+  var nextStatus = String((data && data.status) || '').trim();
+  var res = updateMasterBookingStatus(tgUser.id, bookingId, nextStatus);
+
+  if (res.prev_status !== res.booking.status) {
+    notifyBookingStatusByMaster(res.master, res.booking, res.prev_status);
+  }
+
+  var todayStr = todayDateStr();
+  return {
+    ok: true,
+    booking: res.booking,
+    bookings: getBookingsByMasterId(tgUser.id),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr)
+  };
+}
+
+function handleMasterCreateManualBooking(tgUser, data) {
+  var created = createManualMasterBooking(tgUser.id, data || {});
+  var todayStr = todayDateStr();
+  return {
+    ok: true,
+    booking: created,
+    bookings: getBookingsByMasterId(tgUser.id),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
+    client_notes: getClientNotesMap(tgUser.id)
+  };
+}
+
+function handleMasterSaveClientNote(tgUser, data) {
+  var clientKey = String((data && data.client_key) || '').trim();
+  var noteText = String((data && data.note) || '');
+  var notesMap = saveMasterClientNote(tgUser.id, clientKey, noteText);
+  return {
+    ok: true,
+    client_notes: notesMap
   };
 }
 
