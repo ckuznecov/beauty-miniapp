@@ -1,6 +1,5 @@
 /**
  * BeautyBooking TMA - Date Helpers, Slot Engine & Free-Windows Text Generator
- * Shared between Master Cabinet (Update 4) and Client Booking Flow (Update 5).
  */
 (function () {
   var WEEKDAYS_SHORT = { 1: 'Пн', 2: 'Вт', 3: 'Ср', 4: 'Чт', 5: 'Пт', 6: 'Сб', 7: 'Вс' };
@@ -22,6 +21,10 @@
     return n < 10 ? '0' + n : String(n);
   }
 
+  function formatPrice(price) {
+    return Number(price || 0).toLocaleString('ru-RU') + ' ₽';
+  }
+
   function timeToMinutes(timeStr) {
     if (!timeStr) {
       return 0;
@@ -36,9 +39,6 @@
     return pad2(h) + ':' + pad2(m);
   }
 
-  /**
-   * Returns current date (YYYY-MM-DD) and time (HH:mm) in Europe/Moscow.
-   */
   function getMoscowNow(fallbackDate, fallbackTime) {
     try {
       var now = new Date();
@@ -69,9 +69,6 @@
     }
   }
 
-  /**
-   * Parses YYYY-MM-DD into UTC noon Date to avoid timezone rollover issues.
-   */
   function parseIsoDate(dateStr) {
     var parts = String(dateStr).split('-');
     return new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 12, 0, 0));
@@ -91,26 +88,28 @@
     return formatIsoDate(d);
   }
 
-  /**
-   * Returns ISO day of week: 1 = Mon ... 7 = Sun.
-   */
   function getIsoDayOfWeek(dateStr) {
     var day = parseIsoDate(dateStr).getUTCDay();
     return day === 0 ? 7 : day;
   }
 
-  /**
-   * Formats YYYY-MM-DD for display, e.g. "Вт, 22 дек".
-   */
   function formatShortDate(dateStr) {
     var d = parseIsoDate(dateStr);
     var dow = getIsoDayOfWeek(dateStr);
     return WEEKDAYS_SHORT[dow] + ', ' + d.getUTCDate() + ' ' + MONTHS_GEN[d.getUTCMonth()];
   }
 
-  /**
-   * Builds default 7-day weekly draft (Mon-Fri 10-19, Sat 10-17, Sun off) merged with saved rows.
-   */
+  function getDateParts(dateStr) {
+    var d = parseIsoDate(dateStr);
+    var dow = getIsoDayOfWeek(dateStr);
+    return {
+      dateStr: dateStr,
+      dayNum: d.getUTCDate(),
+      monthShort: MONTHS_GEN[d.getUTCMonth()],
+      dowShort: WEEKDAYS_SHORT[dow]
+    };
+  }
+
   function buildWeeklyScheduleDraft(schedules) {
     var savedByDay = {};
     var list = schedules || [];
@@ -142,10 +141,6 @@
     return result;
   }
 
-  /**
-   * Resolves effective schedule for a specific YYYY-MM-DD date.
-   * Priority: specific_date exception > weekly day_of_week > day off.
-   */
   function resolveDaySchedule(dateStr, schedules) {
     var list = schedules || [];
     var i;
@@ -186,10 +181,6 @@
     return { isDayOff: true, source: 'none' };
   }
 
-  /**
-   * Computes available start-time slots for a given date accounting for
-   * service duration_min, master buffer_min, existing bookings, and current time.
-   */
   function generateFreeSlots(opts) {
     var dateStr = opts.dateStr;
     var durationMin = Math.max(10, Number(opts.durationMin) || 60);
@@ -229,7 +220,6 @@
       var hasConflict = false;
       for (var i = 0; i < dayBookings.length; i++) {
         var b = dayBookings[i];
-        // Maintain buffer_min gap both after and before existing bookings
         if (start < (b.endMin + bufferMin) && (start + durationMin + bufferMin) > b.startMin) {
           hasConflict = true;
           break;
@@ -244,9 +234,6 @@
     return slots;
   }
 
-  /**
-   * Generates shareable 7-day "Free Windows" message with personal booking link.
-   */
   function buildFreeWindowsText(opts) {
     var master = opts.master || {};
     var service = opts.service || null;
@@ -311,12 +298,14 @@
   window.BookingUtils = {
     WEEKDAYS_SHORT: WEEKDAYS_SHORT,
     WEEKDAYS_FULL: WEEKDAYS_FULL,
+    formatPrice: formatPrice,
     timeToMinutes: timeToMinutes,
     minutesToTime: minutesToTime,
     getMoscowNow: getMoscowNow,
     addDays: addDays,
     getIsoDayOfWeek: getIsoDayOfWeek,
     formatShortDate: formatShortDate,
+    getDateParts: getDateParts,
     buildWeeklyScheduleDraft: buildWeeklyScheduleDraft,
     resolveDaySchedule: resolveDaySchedule,
     generateFreeSlots: generateFreeSlots,

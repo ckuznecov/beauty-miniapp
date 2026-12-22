@@ -105,7 +105,62 @@ body {
 }
 
 #screen-client .screen-content {
-  padding-bottom: calc(var(--safe-bottom) + 24px);
+  padding-bottom: calc(var(--safe-bottom) + 28px);
+}
+
+/* Segmented Tabs */
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--section-bg);
+  border: 1px solid var(--border);
+}
+
+.segmented__btn {
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 9px 10px;
+  background: transparent;
+  color: var(--hint);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segmented__btn--active {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* Stepper */
+.stepper {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.stepper__item {
+  text-align: center;
+  padding: 7px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hint);
+  background: var(--section-bg);
+  border: 1px solid var(--border);
+}
+
+.stepper__item--active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.stepper__item--done {
+  color: var(--success);
+  border-color: rgba(46, 157, 91, 0.35);
 }
 
 /* Cards & Info Rows */
@@ -171,6 +226,178 @@ body {
   font-weight: 600;
   text-align: right;
   word-break: break-word;
+}
+
+/* Client Date Strip & Slot Grid */
+.date-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+
+.date-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.date-pill {
+  flex: 0 0 auto;
+  min-width: 70px;
+  padding: 10px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.date-pill__dow {
+  font-size: 11px;
+  color: var(--hint);
+  font-weight: 600;
+}
+
+.date-pill__num {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.date-pill__month {
+  font-size: 11px;
+  color: var(--hint);
+}
+
+.date-pill--selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.date-pill--selected .date-pill__dow,
+.date-pill--selected .date-pill__month {
+  color: var(--accent-text);
+  opacity: 0.9;
+}
+
+.date-pill--disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.slot-btn {
+  padding: 11px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.slot-btn:active {
+  transform: scale(0.97);
+}
+
+.slot-btn--selected {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+/* Clickable Service Pick Cards */
+.pick-card {
+  width: 100%;
+  text-align: left;
+  background: var(--section-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.pick-card:active {
+  transform: scale(0.99);
+}
+
+.pick-card__title {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.pick-card__meta {
+  font-size: 13px;
+  color: var(--hint);
+  margin-top: 3px;
+}
+
+.pick-card__right {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.pick-card__price {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.pick-card__arrow {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+/* Booking Card */
+.booking-card {
+  background: var(--section-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.booking-card--muted {
+  opacity: 0.65;
+}
+
+.booking-card__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.booking-card__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.booking-card__meta {
+  font-size: 13px;
+  color: var(--hint);
+  margin-top: 2px;
 }
 
 /* Link & Preview Boxes */
@@ -500,6 +727,11 @@ body {
   color: var(--destructive);
 }
 
+.badge--muted {
+  background: var(--bg-secondary);
+  color: var(--hint);
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
@@ -657,7 +889,7 @@ body {
   font-weight: 650;
 }
 
-/* Spinner, Empty State & Toast */
+/* Spinner, Status Icon, Empty State & Toast */
 .spinner {
   width: 34px;
   height: 34px;
@@ -674,19 +906,25 @@ body {
 }
 
 .status-icon {
-  width: 52px;
-  height: 52px;
+  width: 54px;
+  height: 54px;
   border-radius: 50%;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 26px;
   font-weight: 700;
+  margin: 0 auto 8px;
 }
 
 .status-icon--error {
   background: rgba(229, 57, 53, 0.14);
   color: var(--destructive);
+}
+
+.status-icon--success {
+  background: rgba(46, 157, 91, 0.16);
+  color: var(--success);
 }
 
 .screen-title {

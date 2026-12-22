@@ -6,7 +6,7 @@ function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.2.0',
+    version: '1.3.0',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -58,6 +58,7 @@ function routeApiAction(action, initData, data) {
     };
   }
 
+  // Master Cabinet actions
   if (action === 'master_bootstrap') {
     return handleMasterBootstrap(auth.user);
   }
@@ -80,8 +81,21 @@ function routeApiAction(action, initData, data) {
     return handleMasterDeleteDateException(auth.user, data);
   }
 
+  // Client Booking actions
+  if (action === 'client_bootstrap') {
+    return handleClientBootstrap(auth.user, data);
+  }
+  if (action === 'client_create_booking') {
+    return handleClientCreateBooking(auth.user, data);
+  }
+  if (action === 'client_cancel_booking') {
+    return handleClientCancelBooking(auth.user, data);
+  }
+
   return { ok: false, error: 'Unknown action: ' + action };
 }
+
+/* ========================= MASTER HANDLERS ========================= */
 
 function handleMasterBootstrap(tgUser) {
   var ensured = getOrCreateMaster(tgUser);
@@ -147,6 +161,76 @@ function handleMasterDeleteDateException(tgUser, data) {
   return { ok: true, schedules: schedules };
 }
 
+/* ========================= CLIENT HANDLERS ========================= */
+
+function handleClientBootstrap(tgUser, data) {
+  var masterId = String((data && data.master_id) || '').trim();
+  if (!masterId) {
+    return { ok: false, error: 'Не указан ID мастера' };
+  }
+
+  var masterRow = findMasterByTgId(masterId);
+  if (!masterRow) {
+    return { ok: false, error: 'Мастер не найден. Проверьте ссылку для записи.' };
+  }
+
+  var master = serializeMaster(masterRow);
+  var todayStr = todayDateStr();
+
+  return {
+    ok: true,
+    master: {
+      tg_id: master.tg_id,
+      name: master.name,
+      specialty: master.specialty,
+      address: master.address,
+      note_for_clients: master.note_for_clients,
+      buffer_min: master.buffer_min,
+      plan: master.plan
+    },
+    services: getServicesByMasterId(masterId, true),
+    schedules: getSchedulesByMasterId(masterId),
+    booked_slots: getActiveBookingSlots(masterId, todayStr),
+    my_bookings: getClientBookingsForMaster(masterId, tgUser.id),
+    server_today: todayStr,
+    server_time: nowTimeStr()
+  };
+}
+
+function handleClientCreateBooking(tgUser, data) {
+  var created = createClientBooking(tgUser, data || {});
+  notifyNewBooking(created.master, created.booking);
+
+  var todayStr = todayDateStr();
+  return {
+    ok: true,
+    booking: created.booking,
+    booked_slots: getActiveBookingSlots(created.master.tg_id, todayStr),
+    my_bookings: getClientBookingsForMaster(created.master.tg_id, tgUser.id),
+    server_today: todayStr,
+    server_time: nowTimeStr()
+  };
+}
+
+function handleClientCancelBooking(tgUser, data) {
+  var bookingId = String((data && data.booking_id) || '').trim();
+  var cancelled = cancelClientBooking(tgUser, bookingId);
+  notifyClientCancelledBooking(cancelled.master, cancelled.booking);
+
+  var todayStr = todayDateStr();
+  var masterId = cancelled.booking.master_id;
+  return {
+    ok: true,
+    booking: cancelled.booking,
+    booked_slots: getActiveBookingSlots(masterId, todayStr),
+    my_bookings: getClientBookingsForMaster(masterId, tgUser.id),
+    server_today: todayStr,
+    server_time: nowTimeStr()
+  };
+}
+
+/* ========================= AUTH & HELPERS ========================= */
+
 function serializeTgUser(user) {
   return {
     tg_id: String(user.id),
@@ -156,9 +240,6 @@ function serializeTgUser(user) {
   };
 }
 
-/**
- * Validates Telegram WebApp initData using HMAC-SHA256.
- */
 function verifyTelegramInitData(initDataStr) {
   try {
     if (!initDataStr || typeof initDataStr !== 'string') {

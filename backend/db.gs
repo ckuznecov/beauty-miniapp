@@ -180,6 +180,19 @@ function timeStrToMinutes(str) {
   return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
 }
 
+function minutesToTimeStr(totalMin) {
+  var h = Math.floor(totalMin / 60);
+  var m = totalMin % 60;
+  return ('0' + h).slice(-2) + ':' + ('0' + m).slice(-2);
+}
+
+function getIsoDayOfWeekServer(dateStr) {
+  var parts = String(dateStr).split('-');
+  var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 12, 0, 0));
+  var day = dt.getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
 /**
  * One-click database initializer. Creates all 6 sheets with headers and formatting.
  */
@@ -526,9 +539,38 @@ function getSchedulesByMasterId(masterId) {
   return result;
 }
 
-/**
- * Atomically upserts all 7 weekly schedule days (day_of_week: 1..7) for a master.
- */
+function resolveDayScheduleServer(dateStr, schedules) {
+  var i;
+  for (i = 0; i < schedules.length; i++) {
+    if (schedules[i].specific_date === dateStr) {
+      if (schedules[i].is_day_off || !schedules[i].start_time || !schedules[i].end_time) {
+        return { isDayOff: true };
+      }
+      return {
+        isDayOff: false,
+        startMin: timeStrToMinutes(schedules[i].start_time),
+        endMin: timeStrToMinutes(schedules[i].end_time)
+      };
+    }
+  }
+
+  var dow = getIsoDayOfWeekServer(dateStr);
+  for (i = 0; i < schedules.length; i++) {
+    if (!schedules[i].specific_date && Number(schedules[i].day_of_week) === dow) {
+      if (schedules[i].is_day_off || !schedules[i].start_time || !schedules[i].end_time) {
+        return { isDayOff: true };
+      }
+      return {
+        isDayOff: false,
+        startMin: timeStrToMinutes(schedules[i].start_time),
+        endMin: timeStrToMinutes(schedules[i].end_time)
+      };
+    }
+  }
+
+  return { isDayOff: true };
+}
+
 function saveMasterWeeklySchedule(masterId, daysList) {
   var targetMaster = String(masterId);
   if (!Array.isArray(daysList) || daysList.length === 0) {
@@ -591,9 +633,6 @@ function saveMasterWeeklySchedule(masterId, daysList) {
   });
 }
 
-/**
- * Upserts a specific-date schedule override (day off or custom hours).
- */
 function saveMasterDateException(masterId, excData) {
   var targetMaster = String(masterId);
   var specificDate = normalizeDateCell(excData && excData.specific_date);
@@ -647,9 +686,6 @@ function saveMasterDateException(masterId, excData) {
   });
 }
 
-/**
- * Deletes a specific-date exception belonging to a master.
- */
 function deleteMasterDateException(masterId, excId) {
   var targetMaster = String(masterId);
   var targetId = String(excId || '').trim();
@@ -672,7 +708,7 @@ function deleteMasterDateException(masterId, excId) {
   });
 }
 
-/* ============================ BOOKINGS (READ) ============================ */
+/* ============================ BOOKINGS ============================ */
 
 function serializeBookingSlot(row) {
   return {
@@ -684,9 +720,27 @@ function serializeBookingSlot(row) {
   };
 }
 
-/**
- * Returns active bookings from a given date onward for slot availability calculations.
- */
+function serializeBooking(row) {
+  return {
+    id: String(row.id || ''),
+    master_id: String(row.master_id || ''),
+    service_id: String(row.service_id || ''),
+    service_title: String(row.service_title || ''),
+    price: Number(row.price) || 0,
+    client_tg_id: String(row.client_tg_id || ''),
+    client_username: String(row.client_username || ''),
+    client_name: String(row.client_name || ''),
+    client_phone: String(row.client_phone || ''),
+    date: normalizeDateCell(row.date),
+    start_time: normalizeTimeCell(row.start_time),
+    end_time: normalizeTimeCell(row.end_time),
+    status: String(row.status || 'confirmed'),
+    reminded_24h: toBool(row.reminded_24h, false),
+    reminded_2h: toBool(row.reminded_2h, false),
+    created_at: String(row.created_at || '')
+  };
+}
+
 function getActiveBookingSlots(masterId, fromDateStr) {
   var target = String(masterId);
   var minDate = fromDateStr || todayDateStr();
@@ -708,6 +762,189 @@ function getActiveBookingSlots(masterId, fromDateStr) {
     }
   }
   return result;
+}
+
+function getClientBookingsForMaster(masterId, clientTgId) {
+  var targetMaster = String(masterId);
+  var targetClient = String(clientTgId);
+  var rows = readSheetObjects('bookings');
+  var result = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].master_id) === targetMaster && String(rows[i].client_tg_id) === targetClient) {
+      result.push(serializeBooking(rows[i]));
+    }
+  }
+
+  result.sort(function (a, b) {
+    var keyA = a.date + ' ' + a.start_time;
+    var keyB = b.date + ' ' + b.start_time;
+    return keyB.localeCompare(keyA);
+  });
+  return result;
+}
+
+/**
+ * Atomically validates schedule + slot conflicts and creates a booking inside ScriptLock.
+ */
+function createClientBooking(tgUser, payload) {
+  var masterId = String((payload && payload.master_id) || '').trim();
+  var serviceId = String((payload && payload.service_id) || '').trim();
+  var dateStr = normalizeDateCell(payload && payload.date);
+  var startTime = normalizeTimeCell(payload && payload.start_time);
+  var clientName = String((payload && payload.client_name) || '').trim().slice(0, 80);
+  var clientPhone = String((payload && payload.client_phone) || '').trim().slice(0, 32);
+
+  if (!masterId || !serviceId) {
+    throw new Error('Не выбраны мастер или услуга');
+  }
+  if (!isValidDateStr(dateStr) || !isValidTimeStr(startTime)) {
+    throw new Error('Некорректная дата или время записи');
+  }
+  if (!clientName) {
+    throw new Error('Укажите ваше имя');
+  }
+  if (clientPhone.replace(/\D/g, '').length < 10) {
+    throw new Error('Укажите корректный номер телефона');
+  }
+
+  return withScriptLock(function () {
+    var masterRow = findMasterByTgId(masterId);
+    if (!masterRow) {
+      throw new Error('Мастер не найден');
+    }
+    var master = serializeMaster(masterRow);
+
+    var services = getServicesByMasterId(masterId, true);
+    var service = null;
+    for (var s = 0; s < services.length; s++) {
+      if (services[s].id === serviceId) {
+        service = services[s];
+        break;
+      }
+    }
+    if (!service) {
+      throw new Error('Выбранная услуга недоступна');
+    }
+
+    var todayStr = todayDateStr();
+    var nowMin = timeStrToMinutes(nowTimeStr());
+    var startMin = timeStrToMinutes(startTime);
+    var endMin = startMin + service.duration_min;
+
+    if (dateStr < todayStr || (dateStr === todayStr && startMin < nowMin + 15)) {
+      throw new Error('Это время уже прошло. Выберите другой слот.');
+    }
+
+    var schedules = getSchedulesByMasterId(masterId);
+    var daySched = resolveDayScheduleServer(dateStr, schedules);
+    if (daySched.isDayOff || startMin < daySched.startMin || endMin > daySched.endMin) {
+      throw new Error('Мастер не работает в выбранное время. Обновите слоты.');
+    }
+
+    var bufferMin = Math.max(0, Number(master.buffer_min) || 0);
+    var dayBookings = readSheetObjects('bookings');
+    for (var i = 0; i < dayBookings.length; i++) {
+      var b = dayBookings[i];
+      if (String(b.master_id) !== masterId) {
+        continue;
+      }
+      if (String(b.status || '').toLowerCase() === 'cancelled') {
+        continue;
+      }
+      if (normalizeDateCell(b.date) !== dateStr) {
+        continue;
+      }
+
+      var bStart = timeStrToMinutes(normalizeTimeCell(b.start_time));
+      var bEnd = timeStrToMinutes(normalizeTimeCell(b.end_time));
+      if (startMin < (bEnd + bufferMin) && (endMin + bufferMin) > bStart) {
+        throw new Error('Это время только что заняли. Выберите другой слот.');
+      }
+    }
+
+    var endTime = minutesToTimeStr(endMin);
+    var record = {
+      id: generateId('bkg'),
+      master_id: masterId,
+      service_id: service.id,
+      service_title: service.title,
+      price: service.price,
+      client_tg_id: String(tgUser.id),
+      client_username: String(tgUser.username || ''),
+      client_name: clientName,
+      client_phone: clientPhone,
+      date: dateStr,
+      start_time: startTime,
+      end_time: endTime,
+      status: 'confirmed',
+      reminded_24h: false,
+      reminded_2h: false,
+      created_at: nowIso()
+    };
+
+    appendRowObject('bookings', record);
+    logEvent('INFO', 'db.createClientBooking', 'Booking created', {
+      booking_id: record.id,
+      master_id: masterId,
+      client_tg_id: record.client_tg_id,
+      date: dateStr,
+      start_time: startTime
+    });
+
+    return {
+      booking: serializeBooking(record),
+      master: master
+    };
+  });
+}
+
+/**
+ * Cancels an active booking owned by the requesting Telegram client inside ScriptLock.
+ */
+function cancelClientBooking(tgUser, bookingId) {
+  var targetId = String(bookingId || '').trim();
+  var clientTgId = String(tgUser.id);
+  if (!targetId) {
+    throw new Error('Не указан ID записи');
+  }
+
+  return withScriptLock(function () {
+    var rows = readSheetObjects('bookings');
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (String(r.id) !== targetId) {
+        continue;
+      }
+      if (String(r.client_tg_id) !== clientTgId) {
+        throw new Error('Вы можете отменить только свою запись');
+      }
+      var curStatus = String(r.status || '').toLowerCase();
+      if (curStatus === 'cancelled') {
+        throw new Error('Запись уже отменена');
+      }
+      if (curStatus === 'completed') {
+        throw new Error('Нельзя отменить завершённую запись');
+      }
+
+      var updated = serializeBooking(r);
+      updated.status = 'cancelled';
+      updateRowObject('bookings', r._row, updated);
+
+      var masterRow = findMasterByTgId(updated.master_id);
+      logEvent('INFO', 'db.cancelClientBooking', 'Client cancelled booking', {
+        booking_id: updated.id,
+        master_id: updated.master_id,
+        client_tg_id: clientTgId
+      });
+
+      return {
+        booking: updated,
+        master: masterRow ? serializeMaster(masterRow) : null
+      };
+    }
+    throw new Error('Запись не найдена');
+  });
 }
 
 /* ============================ LOCK & LOGS ============================ */

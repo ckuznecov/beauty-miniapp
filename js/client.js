@@ -1,0 +1,614 @@
+/**
+ * BeautyBooking TMA - Client Booking Storefront Module
+ * Flow: Service -> Date & Slot -> Contact Info -> Confirmation + My Bookings management.
+ */
+(function () {
+  var DAYS_AHEAD = 14;
+  var STORAGE_CONTACT_KEY = 'bb_client_contact_v1';
+
+  var clientState = {
+    masterId: '',
+    master: null,
+    services: [],
+    schedules: [],
+    bookedSlots: [],
+    myBookings: [],
+    serverToday: '',
+    serverTime: '',
+    activeTab: 'book', // 'book' | 'my'
+    step: 1,           // 1: service, 2: date/slot, 3: contacts, 4: confirmed
+    selectedService: null,
+    selectedDate: '',
+    selectedTime: '',
+    lastBooking: null
+  };
+
+  function esc(val) {
+    return window.AppUI.escapeHtml(val);
+  }
+
+  function loadSavedContact() {
+    try {
+      var raw = localStorage.getItem(STORAGE_CONTACT_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (err) {
+      return {};
+    }
+  }
+
+  function saveContact(name, phone) {
+    try {
+      localStorage.setItem(STORAGE_CONTACT_KEY, JSON.stringify({ name: name, phone: phone }));
+    } catch (err) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function getActiveMyBookingsCount() {
+    return clientState.myBookings.filter(function (b) {
+      return b.status === 'confirmed' && b.date >= clientState.serverToday;
+    }).length;
+  }
+
+  async function init(masterId) {
+    clientState.masterId = String(masterId);
+    var res = await window.API.clientBootstrap(clientState.masterId);
+    applyBootstrapData(res);
+    clientState.activeTab = 'book';
+    clientState.step = 1;
+    clientState.selectedService = null;
+    clientState.selectedDate = '';
+    clientState.selectedTime = '';
+    clientState.lastBooking = null;
+
+    updateHeader();
+    render();
+  }
+
+  function applyBootstrapData(res) {
+    clientState.master = res.master;
+    clientState.services = res.services || [];
+    clientState.schedules = res.schedules || [];
+    clientState.bookedSlots = res.booked_slots || [];
+    clientState.myBookings = res.my_bookings || [];
+    clientState.serverToday = res.server_today || window.BookingUtils.getMoscowNow().date;
+    clientState.serverTime = res.server_time || window.BookingUtils.getMoscowNow().time;
+  }
+
+  function updateHeader() {
+    var m = clientState.master || {};
+    document.getElementById('client-header-title').textContent = m.name || 'Онлайн-запись';
+    var subParts = [];
+    if (m.specialty) {
+      subParts.push(m.specialty);
+    }
+    if (m.address) {
+      subParts.push(m.address);
+    }
+    document.getElementById('client-header-sub').textContent =
+      subParts.length > 0 ? subParts.join(' · ') : 'Выберите услугу и удобное время';
+  }
+
+  function render() {
+    var container = document.getElementById('client-content');
+    var activeCount = getActiveMyBookingsCount();
+    var myLabel = activeCount > 0 ? ('Мои записи (' + activeCount + ')') : 'Мои записи';
+
+    var navHtml =
+      '<div class="segmented" id="client-tabs">' +
+        '<button type="button" class="segmented__btn' + (clientState.activeTab === 'book' ? ' segmented__btn--active' : '') + '" data-ctab="book">Записаться</button>' +
+        '<button type="button" class="segmented__btn' + (clientState.activeTab === 'my' ? ' segmented__btn--active' : '') + '" data-ctab="my">' + esc(myLabel) + '</button>' +
+      '</div>';
+
+    var bodyHtml = clientState.activeTab === 'my' ? renderMyBookingsHtml() : renderBookingWizardHtml();
+    container.innerHTML = navHtml + bodyHtml;
+
+    bindTabEvents();
+    if (clientState.activeTab === 'my') {
+      bindMyBookingsEvents();
+    } else {
+      bindWizardEvents();
+    }
+  }
+
+  function bindTabEvents() {
+    document.getElementById('client-tabs').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-ctab]');
+      if (!btn) {
+        return;
+      }
+      clientState.activeTab = btn.getAttribute('data-ctab');
+      render();
+    });
+  }
+
+  /* ========================= WIZARD HTML ========================= */
+
+  function renderMasterNoteCard() {
+    var m = clientState.master || {};
+    if (!m.address && !m.note_for_clients) {
+      return '';
+    }
+    return (
+      '<div class="card">' +
+        (m.address ? '<div style="font-size:13px;margin-bottom:' + (m.note_for_clients ? '6px' : '0') + ';">📍 <b>Адрес:</b> ' + esc(m.address) + '</div>' : '') +
+        (m.note_for_clients ? '<div class="card__text">📝 ' + esc(m.note_for_clients) + '</div>' : '') +
+      '</div>'
+    );
+  }
+
+  function renderStepperHtml() {
+    if (clientState.step === 4) {
+      return '';
+    }
+    var steps = [
+      { n: 1, label: '1. Услуга' },
+      { n: 2, label: '2. Время' },
+      { n: 3, label: '3. Контакты' }
+    ];
+    return (
+      '<div class="stepper">' +
+        steps.map(function (s) {
+          var cls = 'stepper__item';
+          if (clientState.step === s.n) {
+            cls += ' stepper__item--active';
+          } else if (clientState.step > s.n) {
+            cls += ' stepper__item--done';
+          }
+          return '<div class="' + cls + '">' + s.label + '</div>';
+        }).join('') +
+      '</div>'
+    );
+  }
+
+  function renderBookingWizardHtml() {
+    if (clientState.step === 1) {
+      return renderStep1ServicesHtml();
+    }
+    if (clientState.step === 2) {
+      return renderStep2DateSlotHtml();
+    }
+    if (clientState.step === 3) {
+      return renderStep3ContactsHtml();
+    }
+    return renderStep4ConfirmedHtml();
+  }
+
+  function renderStep1ServicesHtml() {
+    var services = clientState.services;
+    if (services.length === 0) {
+      return (
+        renderMasterNoteCard() +
+        '<div class="card empty-state">' +
+          '<div class="empty-state__icon">✨</div>' +
+          '<h2 class="card__title">Услуги ещё не добавлены</h2>' +
+          '<p class="card__text">Мастер пока настраивает свой список услуг. Загляните чуть позже.</p>' +
+        '</div>'
+      );
+    }
+
+    var cardsHtml = services.map(function (srv) {
+      return (
+        '<button type="button" class="pick-card" data-pick-service="' + esc(srv.id) + '">' +
+          '<div>' +
+            '<div class="pick-card__title">' + esc(srv.title) + '</div>' +
+            '<div class="pick-card__meta">⏱ ' + esc(srv.duration_min) + ' мин</div>' +
+          '</div>' +
+          '<div class="pick-card__right">' +
+            '<div class="pick-card__price">' + esc(window.BookingUtils.formatPrice(srv.price)) + '</div>' +
+            '<div class="pick-card__arrow">Выбрать →</div>' +
+          '</div>' +
+        '</button>'
+      );
+    }).join('');
+
+    return renderStepperHtml() + renderMasterNoteCard() + '<div class="service-list">' + cardsHtml + '</div>';
+  }
+
+  function computeAvailableDates() {
+    var utils = window.BookingUtils;
+    var srv = clientState.selectedService;
+    var bufferMin = Number(clientState.master.buffer_min) || 0;
+    var dates = [];
+
+    for (var i = 0; i < DAYS_AHEAD; i++) {
+      var dateStr = utils.addDays(clientState.serverToday, i);
+      var slots = utils.generateFreeSlots({
+        dateStr: dateStr,
+        durationMin: srv.duration_min,
+        bufferMin: bufferMin,
+        stepMin: 30,
+        minLeadMin: 30,
+        schedules: clientState.schedules,
+        bookings: clientState.bookedSlots,
+        nowDateStr: clientState.serverToday,
+        nowTimeStr: clientState.serverTime
+      });
+      dates.push({
+        dateStr: dateStr,
+        parts: utils.getDateParts(dateStr),
+        slots: slots
+      });
+    }
+    return dates;
+  }
+
+  function renderStep2DateSlotHtml() {
+    var srv = clientState.selectedService;
+    var utils = window.BookingUtils;
+    var dateEntries = computeAvailableDates();
+
+    // Auto-pick first date that has available slots
+    var curEntry = dateEntries.find(function (d) {
+      return d.dateStr === clientState.selectedDate && d.slots.length > 0;
+    });
+    if (!curEntry) {
+      curEntry = dateEntries.find(function (d) { return d.slots.length > 0; }) || null;
+      clientState.selectedDate = curEntry ? curEntry.dateStr : '';
+    }
+
+    var pillsHtml = dateEntries.map(function (entry) {
+      var hasSlots = entry.slots.length > 0;
+      var cls = 'date-pill';
+      if (!hasSlots) {
+        cls += ' date-pill--disabled';
+      } else if (entry.dateStr === clientState.selectedDate) {
+        cls += ' date-pill--selected';
+      }
+      return (
+        '<button type="button" class="' + cls + '" data-pick-date="' + esc(entry.dateStr) + '"' + (hasSlots ? '' : ' disabled') + '>' +
+          '<span class="date-pill__dow">' + esc(entry.parts.dowShort) + '</span>' +
+          '<span class="date-pill__num">' + esc(entry.parts.dayNum) + '</span>' +
+          '<span class="date-pill__month">' + esc(entry.parts.monthShort) + '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    var slotsBlock = '';
+    if (!curEntry) {
+      slotsBlock =
+        '<div class="empty-state">' +
+          '<div class="empty-state__icon">🗓️</div>' +
+          '<h3 class="card__title">Нет свободных окон</h3>' +
+          '<p class="card__text">На ближайшие ' + DAYS_AHEAD + ' дней для этой услуги свободного времени нет.</p>' +
+        '</div>';
+    } else {
+      slotsBlock =
+        '<div style="font-size:13px;font-weight:600;margin-top:12px;">Свободное время на ' + esc(utils.formatShortDate(curEntry.dateStr)) + ':</div>' +
+        '<div class="slot-grid">' +
+          curEntry.slots.map(function (slot) {
+            var cls = 'slot-btn' + (slot === clientState.selectedTime ? ' slot-btn--selected' : '');
+            return '<button type="button" class="' + cls + '" data-pick-slot="' + esc(slot) + '">' + esc(slot) + '</button>';
+          }).join('') +
+        '</div>';
+    }
+
+    return (
+      renderStepperHtml() +
+      '<div class="card">' +
+        '<div class="card__header">' +
+          '<div>' +
+            '<h2 class="card__title">' + esc(srv.title) + '</h2>' +
+            '<p class="card__text">' + esc(utils.formatPrice(srv.price)) + ' · ' + esc(srv.duration_min) + ' мин</p>' +
+          '</div>' +
+          '<button type="button" class="btn btn--secondary btn--sm" id="btn-back-step1">Изменить</button>' +
+        '</div>' +
+        '<div class="date-strip">' + pillsHtml + '</div>' +
+        slotsBlock +
+      '</div>'
+    );
+  }
+
+  function renderStep3ContactsHtml() {
+    var srv = clientState.selectedService;
+    var utils = window.BookingUtils;
+    var endTime = utils.minutesToTime(utils.timeToMinutes(clientState.selectedTime) + srv.duration_min);
+    var saved = loadSavedContact();
+    var tgUser = window.AppUI.getState().user || {};
+    var tgName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ');
+    var defaultName = saved.name || tgName || '';
+    var defaultPhone = saved.phone || '';
+
+    return (
+      renderStepperHtml() +
+      '<div class="card">' +
+        '<div class="card__header">' +
+          '<h2 class="card__title">Проверьте детали</h2>' +
+          '<button type="button" class="btn btn--secondary btn--sm" id="btn-back-step2">Назад</button>' +
+        '</div>' +
+        '<div class="info-list">' +
+          '<div class="info-row"><span class="info-row__label">Услуга</span><span class="info-row__value">' + esc(srv.title) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Дата</span><span class="info-row__value">' + esc(utils.formatShortDate(clientState.selectedDate)) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Время</span><span class="info-row__value">' + esc(clientState.selectedTime + ' – ' + endTime) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Стоимость</span><span class="info-row__value">' + esc(utils.formatPrice(srv.price)) + '</span></div>' +
+        '</div>' +
+      '</div>' +
+
+      '<form class="card" id="client-booking-form">' +
+        '<h2 class="card__title">Ваши контакты</h2>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="cl-name">Имя *</label>' +
+          '<input class="input" id="cl-name" type="text" maxlength="80" required placeholder="Как к вам обращаться" value="' + esc(defaultName) + '">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="cl-phone">Телефон *</label>' +
+          '<input class="input" id="cl-phone" type="tel" maxlength="32" required placeholder="+7 (999) 123-45-67" value="' + esc(defaultPhone) + '">' +
+          '<span class="form-hint">Нужен мастеру для связи на случай срочных изменений.</span>' +
+        '</div>' +
+        '<button type="submit" class="btn btn--primary" id="btn-confirm-booking">Подтвердить запись</button>' +
+      '</form>'
+    );
+  }
+
+  function renderStep4ConfirmedHtml() {
+    var b = clientState.lastBooking;
+    var m = clientState.master;
+    var utils = window.BookingUtils;
+
+    return (
+      '<div class="card" style="text-align:center;">' +
+        '<div class="status-icon status-icon--success">✓</div>' +
+        '<h2 class="screen-title">Вы записаны!</h2>' +
+        '<p class="card__text" style="margin-top:6px;">Подробности отправлены в чат с ботом. Напоминание придёт за 24 часа и за 2 часа до визита.</p>' +
+        '<div class="info-list" style="text-align:left;margin-top:14px;">' +
+          '<div class="info-row"><span class="info-row__label">Мастер</span><span class="info-row__value">' + esc(m.name) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Услуга</span><span class="info-row__value">' + esc(b.service_title) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Дата</span><span class="info-row__value">' + esc(utils.formatShortDate(b.date)) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Время</span><span class="info-row__value">' + esc(b.start_time + ' – ' + b.end_time) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Стоимость</span><span class="info-row__value">' + esc(utils.formatPrice(b.price)) + '</span></div>' +
+          (m.address ? '<div class="info-row"><span class="info-row__label">Адрес</span><span class="info-row__value">' + esc(m.address) + '</span></div>' : '') +
+        '</div>' +
+        (m.note_for_clients ? '<div class="preview-box" style="text-align:left;margin-top:12px;">📝 ' + esc(m.note_for_clients) + '</div>' : '') +
+        '<div class="btn-row">' +
+          '<button type="button" class="btn btn--primary" id="btn-go-my-bookings">Мои записи</button>' +
+          '<button type="button" class="btn btn--secondary" id="btn-book-more">Записаться ещё</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  /* ========================= MY BOOKINGS HTML ========================= */
+
+  function renderMyBookingsHtml() {
+    var list = clientState.myBookings;
+    if (list.length === 0) {
+      return (
+        '<div class="card empty-state">' +
+          '<div class="empty-state__icon">📋</div>' +
+          '<h2 class="card__title">У вас пока нет записей</h2>' +
+          '<p class="card__text">Выберите услугу и удобное время на вкладке «Записаться».</p>' +
+          '<div class="btn-stack">' +
+            '<button type="button" class="btn btn--primary" id="btn-empty-go-book">Записаться сейчас</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    var utils = window.BookingUtils;
+    return '<div class="service-list">' + list.map(function (b) {
+      var isCancelled = b.status === 'cancelled';
+      var isCompleted = b.status === 'completed';
+      var isPast = b.date < clientState.serverToday;
+      var canCancel = !isCancelled && !isCompleted && !isPast;
+
+      var badgeHtml = '<span class="badge badge--success">Подтверждена</span>';
+      if (isCancelled) {
+        badgeHtml = '<span class="badge badge--danger">Отменена</span>';
+      } else if (isCompleted) {
+        badgeHtml = '<span class="badge badge--muted">Завершена</span>';
+      } else if (isPast) {
+        badgeHtml = '<span class="badge badge--muted">Прошла</span>';
+      }
+
+      return (
+        '<article class="booking-card' + (isCancelled || isPast ? ' booking-card--muted' : '') + '">' +
+          '<div class="booking-card__top">' +
+            '<div>' +
+              '<h3 class="booking-card__title">' + esc(b.service_title) + '</h3>' +
+              '<div class="booking-card__meta">📅 ' + esc(utils.formatShortDate(b.date)) + ' · 🕒 ' + esc(b.start_time + ' – ' + b.end_time) + '</div>' +
+              '<div class="booking-card__meta">💰 ' + esc(utils.formatPrice(b.price)) + '</div>' +
+            '</div>' +
+            badgeHtml +
+          '</div>' +
+          (canCancel
+            ? '<button type="button" class="btn btn--danger btn--sm" data-cancel-booking="' + esc(b.id) + '" style="align-self:flex-end;">Отменить запись</button>'
+            : '') +
+        '</article>'
+      );
+    }).join('') + '</div>';
+  }
+
+  /* ========================= EVENT BINDINGS ========================= */
+
+  function bindWizardEvents() {
+    var container = document.getElementById('client-content');
+
+    if (clientState.step === 1) {
+      var pickBtns = container.querySelectorAll('[data-pick-service]');
+      for (var i = 0; i < pickBtns.length; i++) {
+        pickBtns[i].addEventListener('click', function (e) {
+          var id = e.currentTarget.getAttribute('data-pick-service');
+          var srv = clientState.services.find(function (s) { return s.id === id; });
+          if (srv) {
+            clientState.selectedService = srv;
+            clientState.selectedDate = '';
+            clientState.selectedTime = '';
+            clientState.step = 2;
+            render();
+          }
+        });
+      }
+      return;
+    }
+
+    if (clientState.step === 2) {
+      var back1 = document.getElementById('btn-back-step1');
+      if (back1) {
+        back1.addEventListener('click', function () {
+          clientState.step = 1;
+          render();
+        });
+      }
+
+      var dateBtns = container.querySelectorAll('[data-pick-date]');
+      for (var d = 0; d < dateBtns.length; d++) {
+        dateBtns[d].addEventListener('click', function (e) {
+          if (e.currentTarget.disabled) {
+            return;
+          }
+          clientState.selectedDate = e.currentTarget.getAttribute('data-pick-date');
+          clientState.selectedTime = '';
+          render();
+        });
+      }
+
+      var slotBtns = container.querySelectorAll('[data-pick-slot]');
+      for (var s = 0; s < slotBtns.length; s++) {
+        slotBtns[s].addEventListener('click', function (e) {
+          clientState.selectedTime = e.currentTarget.getAttribute('data-pick-slot');
+          clientState.step = 3;
+          render();
+        });
+      }
+      return;
+    }
+
+    if (clientState.step === 3) {
+      document.getElementById('btn-back-step2').addEventListener('click', function () {
+        clientState.step = 2;
+        render();
+      });
+
+      document.getElementById('client-booking-form').addEventListener('submit', handleBookingSubmit);
+      return;
+    }
+
+    if (clientState.step === 4) {
+      document.getElementById('btn-go-my-bookings').addEventListener('click', function () {
+        clientState.activeTab = 'my';
+        render();
+      });
+      document.getElementById('btn-book-more').addEventListener('click', function () {
+        clientState.step = 1;
+        clientState.selectedService = null;
+        clientState.selectedDate = '';
+        clientState.selectedTime = '';
+        render();
+      });
+    }
+  }
+
+  async function handleBookingSubmit(e) {
+    e.preventDefault();
+    var btn = document.getElementById('btn-confirm-booking');
+    var name = document.getElementById('cl-name').value.trim();
+    var phone = document.getElementById('cl-phone').value.trim();
+
+    if (!name) {
+      window.AppUI.showToast('Укажите ваше имя');
+      return;
+    }
+    if (phone.replace(/\D/g, '').length < 10) {
+      window.AppUI.showToast('Введите корректный номер телефона');
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Оформляем запись…';
+    try {
+      var res = await window.API.clientCreateBooking({
+        master_id: clientState.master.tg_id,
+        service_id: clientState.selectedService.id,
+        date: clientState.selectedDate,
+        start_time: clientState.selectedTime,
+        client_name: name,
+        client_phone: phone
+      });
+
+      saveContact(name, phone);
+      clientState.bookedSlots = res.booked_slots || clientState.bookedSlots;
+      clientState.myBookings = res.my_bookings || clientState.myBookings;
+      clientState.serverToday = res.server_today || clientState.serverToday;
+      clientState.serverTime = res.server_time || clientState.serverTime;
+      clientState.lastBooking = res.booking;
+      clientState.step = 4;
+      render();
+      window.AppUI.showToast('Запись подтверждена!');
+    } catch (err) {
+      window.AppUI.showToast(err.message || 'Не удалось создать запись');
+      // Refresh slots in case of race condition conflict
+      if (String(err.message || '').indexOf('заняли') !== -1) {
+        try {
+          var fresh = await window.API.clientBootstrap(clientState.masterId);
+          applyBootstrapData(fresh);
+          clientState.selectedTime = '';
+          clientState.step = 2;
+          render();
+          return;
+        } catch (refreshErr) {
+          console.warn('[Client] Refresh failed:', refreshErr.message);
+        }
+      }
+      btn.disabled = false;
+      btn.textContent = 'Подтвердить запись';
+    }
+  }
+
+  function bindMyBookingsEvents() {
+    var emptyBtn = document.getElementById('btn-empty-go-book');
+    if (emptyBtn) {
+      emptyBtn.addEventListener('click', function () {
+        clientState.activeTab = 'book';
+        clientState.step = 1;
+        render();
+      });
+    }
+
+    var cancelBtns = document.querySelectorAll('[data-cancel-booking]');
+    for (var i = 0; i < cancelBtns.length; i++) {
+      cancelBtns[i].addEventListener('click', function (e) {
+        var bookingId = e.currentTarget.getAttribute('data-cancel-booking');
+        var booking = clientState.myBookings.find(function (b) { return b.id === bookingId; });
+        if (booking) {
+          openCancelConfirmModal(booking);
+        }
+      });
+    }
+  }
+
+  function openCancelConfirmModal(booking) {
+    var utils = window.BookingUtils;
+    var bodyHtml =
+      '<p class="card__text" style="margin-bottom:14px;">Отменить запись на <b>' +
+      esc(booking.service_title) + '</b> (' + esc(utils.formatShortDate(booking.date)) + ' в ' + esc(booking.start_time) + ')?</p>' +
+      '<div class="btn-row">' +
+        '<button type="button" class="btn btn--secondary" id="btn-keep-booking">Оставить</button>' +
+        '<button type="button" class="btn btn--danger" id="btn-do-cancel">Отменить</button>' +
+      '</div>';
+
+    window.AppUI.openModal('Отмена записи', bodyHtml);
+    document.getElementById('btn-keep-booking').addEventListener('click', window.AppUI.closeModal);
+
+    document.getElementById('btn-do-cancel').addEventListener('click', async function (e) {
+      var btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Отмена…';
+      try {
+        var res = await window.API.clientCancelBooking(booking.id);
+        clientState.bookedSlots = res.booked_slots || clientState.bookedSlots;
+        clientState.myBookings = res.my_bookings || clientState.myBookings;
+        window.AppUI.closeModal();
+        render();
+        window.AppUI.showToast('Запись отменена');
+      } catch (err) {
+        window.AppUI.showToast('Ошибка: ' + err.message);
+        btn.disabled = false;
+        btn.textContent = 'Отменить';
+      }
+    });
+  }
+
+  window.ClientModule = {
+    init: init
+  };
+})();

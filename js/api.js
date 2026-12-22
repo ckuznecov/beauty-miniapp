@@ -94,6 +94,15 @@
     },
     masterDeleteDateException: function (excId) {
       return request('master_delete_date_exception', { id: excId });
+    },
+    clientBootstrap: function (masterId) {
+      return request('client_bootstrap', { master_id: masterId });
+    },
+    clientCreateBooking: function (bookingData) {
+      return request('client_create_booking', bookingData);
+    },
+    clientCancelBooking: function (bookingId) {
+      return request('client_cancel_booking', { booking_id: bookingId });
     }
   };
 })();

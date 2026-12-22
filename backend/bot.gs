@@ -1,13 +1,10 @@
 /**
- * BeautyBooking TMA - Telegram Bot & Webhook Handler
+ * BeautyBooking TMA - Telegram Bot, Webhook & Instant Booking Notifications
  * Requires Script Properties:
  *   BOT_TOKEN   - token from @BotFather
  *   WEBHOOK_URL - deployed GAS Web App /exec URL
  */
 
-/**
- * Reads BOT_TOKEN from Script Properties.
- */
 function getBotToken() {
   var token = getConfigProp('BOT_TOKEN', '');
   if (!token) {
@@ -16,16 +13,10 @@ function getBotToken() {
   return token;
 }
 
-/**
- * Returns Mini App frontend URL.
- */
 function getWebAppUrl() {
   return getConfigProp('WEBAPP_URL', APP_CONFIG.WEBAPP_URL);
 }
 
-/**
- * Calls Telegram Bot API method with JSON payload.
- */
 function callTelegramApi(method, payload) {
   var token = getBotToken();
   var url = 'https://api.telegram.org/bot' + token + '/' + method;
@@ -57,9 +48,6 @@ function callTelegramApi(method, payload) {
   return parsed;
 }
 
-/**
- * Sends a text message to a Telegram chat.
- */
 function sendTelegramMessage(chatId, text, replyMarkup, parseMode) {
   var payload = {
     chat_id: chatId,
@@ -77,7 +65,6 @@ function sendTelegramMessage(chatId, text, replyMarkup, parseMode) {
 
 /**
  * One-click webhook installer for smartphone workflow.
- * Run this function from GAS editor after deploying Web App and setting Script Properties.
  */
 function setupWebhook() {
   var webhookUrl = getConfigProp('WEBHOOK_URL', '');
@@ -114,9 +101,6 @@ function setupWebhook() {
   return result;
 }
 
-/**
- * Diagnostic helper to inspect bot identity and current webhook state.
- */
 function checkBotStatus() {
   var meRes = callTelegramApi('getMe', {});
   var infoRes = callTelegramApi('getWebhookInfo', {});
@@ -126,9 +110,6 @@ function checkBotStatus() {
   return report;
 }
 
-/**
- * Entry point for incoming Telegram webhook updates.
- */
 function handleTelegramUpdate(update) {
   try {
     if (!update) {
@@ -153,9 +134,6 @@ function handleTelegramUpdate(update) {
   }
 }
 
-/**
- * Handles text messages and /start deep-links.
- */
 function handleIncomingMessage(message) {
   var chatId = message.chat.id;
   var text = String(message.text || '').trim();
@@ -174,9 +152,6 @@ function handleIncomingMessage(message) {
   );
 }
 
-/**
- * Routes /start between client deep-link (m_<tg_id>) and master cabinet.
- */
 function handleStartCommand(chatId, fromUser, startPayload) {
   var baseUrl = getWebAppUrl();
   var masterMatch = /^m_(\d+)$/.exec(startPayload);
@@ -222,10 +197,122 @@ function handleStartCommand(chatId, fromUser, startPayload) {
   });
 }
 
-/**
- * Appends query parameter to URL cleanly.
- */
 function appendQueryParam(url, key, value) {
   var sep = url.indexOf('?') === -1 ? '?' : '&';
   return url + sep + encodeURIComponent(key) + '=' + encodeURIComponent(value);
+}
+
+function escapeTgHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function formatRuDateDots(dateStr) {
+  var parts = String(dateStr || '').split('-');
+  if (parts.length !== 3) {
+    return String(dateStr || '');
+  }
+  return parts[2] + '.' + parts[1] + '.' + parts[0];
+}
+
+/**
+ * Sends instant booking confirmation to client and new-booking alert to master.
+ */
+function notifyNewBooking(master, booking) {
+  try {
+    var baseUrl = getWebAppUrl();
+    var dateDisplay = formatRuDateDots(booking.date);
+    var priceDisplay = Number(booking.price || 0) + ' ₽';
+
+    // 1. Message to Client
+    if (booking.client_tg_id) {
+      var clientLines = [
+        '✅ <b>Вы записаны!</b>',
+        '',
+        '✨ <b>Услуга:</b> ' + escapeTgHtml(booking.service_title) + ' (' + priceDisplay + ')',
+        '📅 <b>Дата:</b> ' + dateDisplay,
+        '🕒 <b>Время:</b> ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time),
+        '👤 <b>Мастер:</b> ' + escapeTgHtml(master.name || 'Мастер')
+      ];
+      if (master.address) {
+        clientLines.push('📍 <b>Адрес:</b> ' + escapeTgHtml(master.address));
+      }
+      if (master.note_for_clients) {
+        clientLines.push('📝 <b>Памятка:</b> ' + escapeTgHtml(master.note_for_clients));
+      }
+      clientLines.push('');
+      clientLines.push('Я напомню о визите за 24 часа и за 2 часа.');
+
+      var clientUrl = appendQueryParam(baseUrl, 'start_param', 'm_' + master.tg_id);
+      sendTelegramMessage(booking.client_tg_id, clientLines.join('\n'), {
+        inline_keyboard: [[
+          { text: '📋 Мои записи', web_app: { url: clientUrl } }
+        ]]
+      }, 'HTML');
+    }
+
+    // 2. Message to Master
+    if (master && master.tg_id) {
+      var clientContact = escapeTgHtml(booking.client_name);
+      if (booking.client_username) {
+        clientContact += ' (@' + escapeTgHtml(booking.client_username) + ')';
+      }
+      var masterLines = [
+        '🔔 <b>Новая онлайн-запись!</b>',
+        '',
+        '✨ <b>Услуга:</b> ' + escapeTgHtml(booking.service_title) + ' (' + priceDisplay + ')',
+        '📅 <b>Дата:</b> ' + dateDisplay,
+        '🕒 <b>Время:</b> ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time),
+        '👤 <b>Клиент:</b> ' + clientContact,
+        '📞 <b>Телефон:</b> ' + escapeTgHtml(booking.client_phone)
+      ];
+
+      sendTelegramMessage(master.tg_id, masterLines.join('\n'), {
+        inline_keyboard: [[
+          { text: '✨ Открыть кабинет', web_app: { url: baseUrl } }
+        ]]
+      }, 'HTML');
+    }
+  } catch (err) {
+    logEvent('WARN', 'bot.notifyNewBooking', 'Notification error: ' + err.message, {
+      booking_id: booking ? booking.id : ''
+    });
+  }
+}
+
+/**
+ * Notifies client and master when client cancels their booking.
+ */
+function notifyClientCancelledBooking(master, booking) {
+  try {
+    var dateDisplay = formatRuDateDots(booking.date);
+
+    if (booking.client_tg_id) {
+      var clientMsg =
+        '❌ <b>Запись отменена</b>\n\n' +
+        'Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
+        'Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time);
+      sendTelegramMessage(booking.client_tg_id, clientMsg, null, 'HTML');
+    }
+
+    if (master && master.tg_id) {
+      var who = escapeTgHtml(booking.client_name);
+      if (booking.client_username) {
+        who += ' (@' + escapeTgHtml(booking.client_username) + ')';
+      }
+      var masterMsg =
+        '⚠️ <b>Клиент отменил запись</b>\n\n' +
+        'Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
+        'Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + '\n' +
+        'Клиент: ' + who + ' (' + escapeTgHtml(booking.client_phone) + ')\n\n' +
+        'Окно снова свободно для записи.';
+      sendTelegramMessage(master.tg_id, masterMsg, null, 'HTML');
+    }
+  } catch (err) {
+    logEvent('WARN', 'bot.notifyClientCancelledBooking', 'Notification error: ' + err.message, {
+      booking_id: booking ? booking.id : ''
+    });
+  }
 }

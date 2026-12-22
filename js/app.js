@@ -12,9 +12,6 @@
 
   var toastTimer = null;
 
-  /**
-   * Optionally loads Eruda mobile debug console when DEBUG_MODE is enabled.
-   */
   function loadDebugConsoleIfNeeded() {
     if (!window.APP_CONFIG || !window.APP_CONFIG.DEBUG_MODE) {
       return;
@@ -31,9 +28,6 @@
     document.head.appendChild(script);
   }
 
-  /**
-   * Initializes Telegram WebApp SDK and synchronizes theme colors.
-   */
   function initTelegramWebApp() {
     var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     state.tg = tg;
@@ -68,9 +62,6 @@
     }
   }
 
-  /**
-   * Resolves start_param from URL query (?start_param=...) or Telegram initData.
-   */
   function resolveStartParam(serverStartParam) {
     var urlParams = new URLSearchParams(window.location.search);
     var fromQuery = urlParams.get('start_param') || urlParams.get('tgWebAppStartParam') || '';
@@ -101,7 +92,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       toastEl.classList.remove('toast--visible');
-    }, 2400);
+    }, 2600);
   }
 
   function openModal(title, bodyHtml) {
@@ -127,9 +118,6 @@
       .replace(/"/g, '&quot;');
   }
 
-  /**
-   * Copies text to clipboard with fallback for mobile WebViews.
-   */
   async function copyText(text) {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -155,28 +143,6 @@
       showToast('Не удалось скопировать');
     }
     document.body.removeChild(textarea);
-  }
-
-  /**
-   * Placeholder Client shell until Update 5.
-   */
-  function renderClientShell() {
-    var user = state.user;
-    document.getElementById('client-header-title').textContent = 'Запись к мастеру';
-    document.getElementById('client-header-sub').textContent = 'ID мастера: ' + state.targetMasterId;
-
-    var container = document.getElementById('client-content');
-    container.innerHTML =
-      '<div class="card">' +
-        '<h2 class="card__title">Витрина клиента</h2>' +
-        '<p class="card__text">Выбор услуги, свободного времени и подтверждение записи появятся в Обновлении 5.</p>' +
-        '<div class="info-list">' +
-          '<div class="info-row"><span class="info-row__label">Ваш Telegram ID</span><span class="info-row__value">' + escapeHtml(user.tg_id) + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Мастер ID</span><span class="info-row__value">' + escapeHtml(state.targetMasterId) + '</span></div>' +
-        '</div>' +
-      '</div>';
-
-    showScreen('screen-client');
   }
 
   function bindGlobalEvents() {
@@ -214,9 +180,6 @@
     }
   }
 
-  /**
-   * Main bootstrap routine: validates Telegram auth, routes to Master or Client.
-   */
   async function bootstrap() {
     showScreen('screen-loading');
     document.getElementById('loading-text').textContent = 'Загружаем данные…';
@@ -239,7 +202,8 @@
       if (clientMatch) {
         state.role = 'client';
         state.targetMasterId = clientMatch[1];
-        renderClientShell();
+        await window.ClientModule.init(state.targetMasterId);
+        showScreen('screen-client');
       } else {
         state.role = 'master';
         state.targetMasterId = '';
