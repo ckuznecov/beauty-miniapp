@@ -1,6 +1,6 @@
 /**
  * BeautyBooking TMA - Client Booking Storefront Module
- * Flow: Service -> Date & Slot -> Contact Info -> Confirmation + My Bookings management.
+ * Flow: Service -> Date & Slot -> Contact Info -> Confirmation (+ Viral Badge on Free) + My Bookings.
  */
 (function () {
   var DAYS_AHEAD = 14;
@@ -13,6 +13,8 @@
     schedules: [],
     bookedSlots: [],
     myBookings: [],
+    showViralBadge: true,
+    bookingLimitReached: false,
     serverToday: '',
     serverTime: '',
     activeTab: 'book', // 'book' | 'my'
@@ -71,6 +73,8 @@
     clientState.schedules = res.schedules || [];
     clientState.bookedSlots = res.booked_slots || [];
     clientState.myBookings = res.my_bookings || [];
+    clientState.showViralBadge = typeof res.show_viral_badge === 'boolean' ? res.show_viral_badge : true;
+    clientState.bookingLimitReached = Boolean(res.booking_limit_reached);
     clientState.serverToday = res.server_today || window.BookingUtils.getMoscowNow().date;
     clientState.serverTime = res.server_time || window.BookingUtils.getMoscowNow().time;
   }
@@ -161,17 +165,43 @@
     );
   }
 
+  function renderViralSignatureHtml() {
+    if (!clientState.showViralBadge) {
+      return '';
+    }
+    var viralUrl = window.buildViralMasterLink();
+    var brand = (window.APP_CONFIG && window.APP_CONFIG.BRAND_NAME) || 'BeautyOkno';
+    return (
+      '<a href="' + esc(viralUrl) + '" class="viral-card" id="viral-master-link">' +
+        '<div class="viral-card__eyebrow">✨ Онлайн-запись работает на ' + esc(brand) + '</div>' +
+        '<div class="viral-card__text">Вы тоже мастер? Принимайте записи в Telegram с автонапоминаниями.</div>' +
+        '<div class="viral-card__cta">Подключить себе бесплатно →</div>' +
+      '</a>'
+    );
+  }
+
   function renderBookingWizardHtml() {
+    if (clientState.step === 4) {
+      return renderStep4ConfirmedHtml();
+    }
+    if (clientState.bookingLimitReached) {
+      return (
+        renderMasterNoteCard() +
+        '<div class="card empty-state">' +
+          '<div class="empty-state__icon">⏸️</div>' +
+          '<h2 class="card__title">Онлайн-запись временно на паузе</h2>' +
+          '<p class="card__text">Мастер достиг лимита онлайн-записей на этот месяц. Напишите мастеру напрямую, чтобы подобрать свободное окошко.</p>' +
+        '</div>' +
+        renderViralSignatureHtml()
+      );
+    }
     if (clientState.step === 1) {
       return renderStep1ServicesHtml();
     }
     if (clientState.step === 2) {
       return renderStep2DateSlotHtml();
     }
-    if (clientState.step === 3) {
-      return renderStep3ContactsHtml();
-    }
-    return renderStep4ConfirmedHtml();
+    return renderStep3ContactsHtml();
   }
 
   function renderStep1ServicesHtml() {
@@ -182,7 +212,7 @@
         '<div class="card empty-state">' +
           '<div class="empty-state__icon">✨</div>' +
           '<h2 class="card__title">Услуги ещё не добавлены</h2>' +
-          '<p class="card__text">Мастер пока настраивает свой список услуг. Загляните чуть позже.</p>' +
+          '<p class="card__text">Мастер пока настраивает свой прайс-лист. Загляните чуть позже.</p>' +
         '</div>'
       );
     }
@@ -238,7 +268,6 @@
     var utils = window.BookingUtils;
     var dateEntries = computeAvailableDates();
 
-    // Auto-pick first date that has available slots
     var curEntry = dateEntries.find(function (d) {
       return d.dateStr === clientState.selectedDate && d.slots.length > 0;
     });
@@ -266,11 +295,14 @@
 
     var slotsBlock = '';
     if (!curEntry) {
+      var noScheduleHint = clientState.schedules.length === 0
+        ? 'Мастер ещё не настроил рабочий график.'
+        : ('На ближайшие ' + DAYS_AHEAD + ' дней для этой услуги свободного времени нет.');
       slotsBlock =
         '<div class="empty-state">' +
           '<div class="empty-state__icon">🗓️</div>' +
           '<h3 class="card__title">Нет свободных окон</h3>' +
-          '<p class="card__text">На ближайшие ' + DAYS_AHEAD + ' дней для этой услуги свободного времени нет.</p>' +
+          '<p class="card__text">' + esc(noScheduleHint) + '</p>' +
         '</div>';
     } else {
       slotsBlock =
@@ -363,7 +395,8 @@
           '<button type="button" class="btn btn--primary" id="btn-go-my-bookings">Мои записи</button>' +
           '<button type="button" class="btn btn--secondary" id="btn-book-more">Записаться ещё</button>' +
         '</div>' +
-      '</div>'
+      '</div>' +
+      renderViralSignatureHtml()
     );
   }
 
@@ -420,8 +453,27 @@
 
   /* ========================= EVENT BINDINGS ========================= */
 
+  function bindViralLink() {
+    var viralLink = document.getElementById('viral-master-link');
+    if (!viralLink) {
+      return;
+    }
+    viralLink.addEventListener('click', function (e) {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && typeof tg.openTelegramLink === 'function') {
+        e.preventDefault();
+        tg.openTelegramLink(window.buildViralMasterLink());
+      }
+    });
+  }
+
   function bindWizardEvents() {
     var container = document.getElementById('client-content');
+    bindViralLink();
+
+    if (clientState.bookingLimitReached && clientState.step !== 4) {
+      return;
+    }
 
     if (clientState.step === 1) {
       var pickBtns = container.querySelectorAll('[data-pick-service]');
@@ -528,6 +580,8 @@
       saveContact(name, phone);
       clientState.bookedSlots = res.booked_slots || clientState.bookedSlots;
       clientState.myBookings = res.my_bookings || clientState.myBookings;
+      clientState.showViralBadge = typeof res.show_viral_badge === 'boolean' ? res.show_viral_badge : clientState.showViralBadge;
+      clientState.bookingLimitReached = Boolean(res.booking_limit_reached);
       clientState.serverToday = res.server_today || clientState.serverToday;
       clientState.serverTime = res.server_time || clientState.serverTime;
       clientState.lastBooking = res.booking;
@@ -535,9 +589,15 @@
       render();
       window.AppUI.showToast('Запись подтверждена!');
     } catch (err) {
-      window.AppUI.showToast(err.message || 'Не удалось создать запись');
-      // Refresh slots in case of race condition conflict
-      if (String(err.message || '').indexOf('заняли') !== -1) {
+      var msg = err.message || 'Не удалось создать запись';
+      window.AppUI.showToast(msg);
+      if (msg.indexOf('лимит') !== -1 || msg.indexOf('Лимит') !== -1) {
+        clientState.bookingLimitReached = true;
+        clientState.step = 1;
+        render();
+        return;
+      }
+      if (msg.indexOf('заняли') !== -1) {
         try {
           var fresh = await window.API.clientBootstrap(clientState.masterId);
           applyBootstrapData(fresh);
@@ -597,6 +657,7 @@
         var res = await window.API.clientCancelBooking(booking.id);
         clientState.bookedSlots = res.booked_slots || clientState.bookedSlots;
         clientState.myBookings = res.my_bookings || clientState.myBookings;
+        clientState.bookingLimitReached = Boolean(res.booking_limit_reached);
         window.AppUI.closeModal();
         render();
         window.AppUI.showToast('Запись отменена');

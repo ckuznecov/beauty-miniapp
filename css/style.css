@@ -1038,3 +1038,103 @@ body {
   align-items: center;
   gap: 6px;
 }
+
+/* Update 7: Plan Usage Progress, Alert Banners, Reminders & Viral Signature */
+.progress-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  overflow: hidden;
+  margin: 10px 0 6px;
+}
+
+.progress-bar__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.progress-bar__fill--warn {
+  background: #e69500;
+}
+
+.progress-bar__fill--full {
+  background: var(--destructive);
+}
+
+.alert-banner {
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+}
+
+.alert-banner--warn {
+  background: rgba(230, 149, 0, 0.12);
+  border-color: rgba(230, 149, 0, 0.35);
+  color: var(--text);
+}
+
+.alert-banner--danger {
+  background: rgba(229, 57, 53, 0.12);
+  border-color: rgba(229, 57, 53, 0.35);
+  color: var(--text);
+}
+
+.reminder-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reminder-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--hint);
+}
+
+.reminder-tag--sent {
+  background: rgba(46, 157, 91, 0.14);
+  color: var(--success);
+}
+
+.viral-card {
+  display: block;
+  text-decoration: none;
+  background: var(--section-bg);
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  text-align: center;
+  color: var(--text);
+  transition: transform 0.1s ease, border-color 0.15s ease;
+}
+
+.viral-card:active {
+  transform: scale(0.985);
+}
+
+.viral-card__eyebrow {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.viral-card__text {
+  font-size: 13px;
+  color: var(--hint);
+  margin-bottom: 6px;
+}
+
+.viral-card__cta {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--link);
+}

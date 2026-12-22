@@ -115,12 +115,20 @@ function todayDateStr() {
   return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
 }
 
+function currentMonthStr() {
+  return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM');
+}
+
 function nowTimeStr() {
   return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'HH:mm');
 }
 
 function generateId(prefix) {
   return prefix + '_' + Utilities.getUuid().replace(/-/g, '').slice(0, 10);
+}
+
+function isNumericIdStr(val) {
+  return /^\d+$/.test(String(val || '').trim());
 }
 
 function toBool(val, defaultVal) {
@@ -184,6 +192,18 @@ function minutesToTimeStr(totalMin) {
   var h = Math.floor(totalMin / 60);
   var m = totalMin % 60;
   return ('0' + h).slice(-2) + ':' + ('0' + m).slice(-2);
+}
+
+function parseProjectDateTimeMs(dateStr, timeStr) {
+  if (!isValidDateStr(dateStr) || !isValidTimeStr(timeStr)) {
+    return NaN;
+  }
+  try {
+    var dt = Utilities.parseDate(dateStr + ' ' + timeStr, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm');
+    return dt.getTime();
+  } catch (err) {
+    return NaN;
+  }
 }
 
 function getIsoDayOfWeekServer(dateStr) {
@@ -304,7 +324,7 @@ function updateRowObject(sheetName, rowIndex, dataObj) {
   return row;
 }
 
-/* ============================ MASTERS ============================ */
+/* ============================ MASTERS & PLANS ============================ */
 
 function serializeMaster(row) {
   return {
@@ -315,8 +335,73 @@ function serializeMaster(row) {
     note_for_clients: String(row.note_for_clients || ''),
     buffer_min: Number(row.buffer_min) || 0,
     plan: String(row.plan || 'free'),
-    plan_until: String(row.plan_until || ''),
+    plan_until: normalizeDateCell(row.plan_until),
     created_at: String(row.created_at || '')
+  };
+}
+
+function isMasterProActive(master) {
+  if (!master) {
+    return false;
+  }
+  var plan = String(master.plan || 'free').trim().toLowerCase();
+  if (plan !== 'pro') {
+    return false;
+  }
+  var until = normalizeDateCell(master.plan_until);
+  if (until && isValidDateStr(until)) {
+    return until >= todayDateStr();
+  }
+  return true;
+}
+
+/**
+ * Counts non-cancelled online client bookings created in the current calendar month.
+ */
+function countMonthlyOnlineBookings(masterId, monthStr, preloadedRows) {
+  var targetMaster = String(masterId);
+  var targetMonth = monthStr || currentMonthStr();
+  var rows = preloadedRows || readSheetObjects('bookings');
+  var count = 0;
+
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (String(r.master_id) !== targetMaster) {
+      continue;
+    }
+    if (String(r.status || '').toLowerCase() === 'cancelled') {
+      continue;
+    }
+    if (!isNumericIdStr(r.client_tg_id)) {
+      continue;
+    }
+    var createdStr = normalizeDateCell(r.created_at);
+    var recMonth = createdStr.length >= 7
+      ? createdStr.slice(0, 7)
+      : normalizeDateCell(r.date).slice(0, 7);
+
+    if (recMonth === targetMonth) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function getMasterPlanUsage(master, preloadedRows) {
+  var isPro = isMasterProActive(master);
+  var monthStr = currentMonthStr();
+  var limit = APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT;
+  var used = countMonthlyOnlineBookings(master.tg_id, monthStr, preloadedRows);
+
+  return {
+    plan: isPro ? 'pro' : 'free',
+    is_pro: isPro,
+    plan_until: normalizeDateCell(master.plan_until),
+    month: monthStr,
+    used_this_month: used,
+    monthly_limit: limit,
+    remaining: isPro ? null : Math.max(0, limit - used),
+    limit_reached: !isPro && used >= limit
   };
 }
 
@@ -380,7 +465,7 @@ function upsertMasterProfile(tgUser, profileData) {
       note_for_clients: String(profileData.note_for_clients || '').trim().slice(0, 500),
       buffer_min: bufferMin,
       plan: existing ? String(existing.plan || 'free') : 'free',
-      plan_until: existing ? String(existing.plan_until || '') : '',
+      plan_until: existing ? normalizeDateCell(existing.plan_until) : '',
       created_at: existing && existing.created_at ? String(existing.created_at) : nowIso()
     };
 
@@ -842,6 +927,18 @@ function createClientBooking(tgUser, payload) {
       throw new Error('Мастер не найден');
     }
     var master = serializeMaster(masterRow);
+    var allBookings = readSheetObjects('bookings');
+
+    // Enforce Free plan monthly limit (15 online bookings / month)
+    var planUsage = getMasterPlanUsage(master, allBookings);
+    if (planUsage.limit_reached) {
+      logEvent('WARN', 'db.createClientBooking', 'Free plan monthly limit reached', {
+        master_id: masterId,
+        used: planUsage.used_this_month,
+        limit: planUsage.monthly_limit
+      });
+      throw new Error('Лимит онлайн-записей мастера на этот месяц исчерпан. Свяжитесь с мастером напрямую.');
+    }
 
     var services = getServicesByMasterId(masterId, true);
     var service = null;
@@ -870,7 +967,6 @@ function createClientBooking(tgUser, payload) {
       throw new Error('Мастер не работает в выбранное время. Обновите слоты.');
     }
 
-    var allBookings = readSheetObjects('bookings');
     if (hasBookingConflict(allBookings, masterId, dateStr, startMin, endMin, master.buffer_min, '')) {
       throw new Error('Это время только что заняли. Выберите другой слот.');
     }
@@ -895,14 +991,24 @@ function createClientBooking(tgUser, payload) {
     };
 
     appendRowObject('bookings', record);
+    var nextUsed = planUsage.used_this_month + 1;
+    var justHitLimit = !planUsage.is_pro && nextUsed >= planUsage.monthly_limit;
+
     logEvent('INFO', 'db.createClientBooking', 'Booking created', {
       booking_id: record.id,
       master_id: masterId,
       date: dateStr,
-      start_time: startTime
+      start_time: startTime,
+      monthly_used: nextUsed
     });
 
-    return { booking: serializeBooking(record), master: master };
+    return {
+      booking: serializeBooking(record),
+      master: master,
+      just_hit_limit: justHitLimit,
+      monthly_used: nextUsed,
+      monthly_limit: planUsage.monthly_limit
+    };
   });
 }
 
@@ -950,9 +1056,6 @@ function cancelClientBooking(tgUser, bookingId) {
   });
 }
 
-/**
- * Allows master to change booking status (confirmed / completed / cancelled) inside ScriptLock.
- */
 function updateMasterBookingStatus(masterId, bookingId, nextStatus) {
   var targetMaster = String(masterId);
   var targetId = String(bookingId || '').trim();
@@ -1013,9 +1116,6 @@ function updateMasterBookingStatus(masterId, bookingId, nextStatus) {
   });
 }
 
-/**
- * Allows master to manually create a booking (walk-in or phone client) inside ScriptLock.
- */
 function createManualMasterBooking(masterId, payload) {
   var targetMaster = String(masterId);
   var dateStr = normalizeDateCell(payload && payload.date);
@@ -1102,6 +1202,86 @@ function createManualMasterBooking(masterId, payload) {
     });
 
     return serializeBooking(record);
+  });
+}
+
+/* ============================ REMINDERS DB ============================ */
+
+/**
+ * Finds confirmed Telegram bookings due for 24h or 2h reminder.
+ */
+function findDueBookingReminders() {
+  var nowMs = Date.now();
+  var todayStr = todayDateStr();
+  var bookings = readSheetObjects('bookings');
+  var mastersRows = readSheetObjects('masters');
+  var mastersById = {};
+
+  for (var m = 0; m < mastersRows.length; m++) {
+    var sm = serializeMaster(mastersRows[m]);
+    mastersById[sm.tg_id] = sm;
+  }
+
+  var due = [];
+  for (var i = 0; i < bookings.length; i++) {
+    var b = serializeBooking(bookings[i]);
+    if (String(b.status).toLowerCase() !== 'confirmed') {
+      continue;
+    }
+    if (!isNumericIdStr(b.client_tg_id)) {
+      continue;
+    }
+    if (!b.date || b.date < todayStr) {
+      continue;
+    }
+
+    var visitMs = parseProjectDateTimeMs(b.date, b.start_time);
+    if (isNaN(visitMs)) {
+      continue;
+    }
+    var diffMin = Math.round((visitMs - nowMs) / 60000);
+    if (diffMin <= 10) {
+      continue;
+    }
+
+    var master = mastersById[b.master_id] || { tg_id: b.master_id, name: 'Мастер', address: '', note_for_clients: '' };
+
+    // 2h reminder window: 15 min .. 150 min (2.5 hours) before visit
+    if (!b.reminded_2h && diffMin >= 15 && diffMin <= 150) {
+      due.push({ type: '2h', diff_min: diffMin, booking: b, master: master });
+      continue;
+    }
+
+    // 24h reminder window: 20 hours .. 25 hours before visit
+    if (!b.reminded_24h && diffMin >= 1200 && diffMin <= 1500) {
+      due.push({ type: '24h', diff_min: diffMin, booking: b, master: master });
+    }
+  }
+
+  return due;
+}
+
+/**
+ * Persists reminded_24h / reminded_2h flag inside ScriptLock.
+ */
+function markBookingReminderSent(bookingId, reminderType) {
+  var targetId = String(bookingId || '').trim();
+  return withScriptLock(function () {
+    var rows = readSheetObjects('bookings');
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === targetId) {
+        var updated = serializeBooking(rows[i]);
+        if (reminderType === '2h') {
+          updated.reminded_2h = true;
+          updated.reminded_24h = true;
+        } else if (reminderType === '24h') {
+          updated.reminded_24h = true;
+        }
+        updateRowObject('bookings', rows[i]._row, updated);
+        return true;
+      }
+    }
+    return false;
   });
 }
 

@@ -1,5 +1,5 @@
 /**
- * BeautyBooking TMA - Telegram Bot, Webhook & Booking Notifications
+ * BeautyBooking TMA - Telegram Bot, Webhook, Notifications & Scheduled Reminders
  * Requires Script Properties:
  *   BOT_TOKEN   - token from @BotFather
  *   WEBHOOK_URL - deployed GAS Web App /exec URL
@@ -98,10 +98,115 @@ function setupWebhook() {
   return result;
 }
 
+/**
+ * One-click installer for automatic 24h & 2h reminders (runs every 15 minutes).
+ */
+function setupReminderTrigger() {
+  removeReminderTriggers();
+  ScriptApp.newTrigger('processBookingReminders')
+    .timeBased()
+    .everyMinutes(15)
+    .create();
+
+  var result = { ok: true, handler: 'processBookingReminders', interval_min: 15 };
+  logEvent('INFO', 'bot.setupReminderTrigger', 'Reminder trigger installed', result);
+  Logger.log('setupReminderTrigger result: ' + JSON.stringify(result));
+  return result;
+}
+
+/**
+ * Removes all triggers bound to processBookingReminders to prevent duplicates.
+ */
+function removeReminderTriggers() {
+  var triggers = ScriptApp.getProjectTriggers();
+  var removed = 0;
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'processBookingReminders') {
+      ScriptApp.deleteTrigger(triggers[i]);
+      removed++;
+    }
+  }
+  return removed;
+}
+
+/**
+ * Scheduled job: sends 24h and 2h visit reminders to clients in Telegram.
+ * Can also be run manually from the GAS editor to test immediately.
+ */
+function processBookingReminders() {
+  var stats = { checked_at: nowIso(), due_found: 0, sent_24h: 0, sent_2h: 0, errors: 0 };
+  try {
+    var dueList = findDueBookingReminders();
+    stats.due_found = dueList.length;
+
+    for (var i = 0; i < dueList.length; i++) {
+      var item = dueList[i];
+      var res = sendBookingReminderMessage(item.master, item.booking, item.type);
+      if (res && res.ok) {
+        markBookingReminderSent(item.booking.id, item.type);
+        if (item.type === '24h') {
+          stats.sent_24h++;
+        } else {
+          stats.sent_2h++;
+        }
+      } else {
+        stats.errors++;
+      }
+    }
+
+    if (stats.due_found > 0) {
+      logEvent('INFO', 'bot.processBookingReminders', 'Reminders batch processed', stats);
+    }
+    Logger.log('processBookingReminders: ' + JSON.stringify(stats));
+    return stats;
+  } catch (err) {
+    logEvent('ERROR', 'bot.processBookingReminders', err.message, { stack: err.stack });
+    Logger.log('processBookingReminders error: ' + err.message);
+    throw err;
+  }
+}
+
+function sendBookingReminderMessage(master, booking, reminderType) {
+  var baseUrl = getWebAppUrl();
+  var clientUrl = appendQueryParam(baseUrl, 'start_param', 'm_' + master.tg_id);
+  var dateDisplay = formatRuDateDots(booking.date);
+
+  var headline = reminderType === '2h'
+    ? '🔔 <b>Напоминание: скоро ваш визит!</b>'
+    : '⏰ <b>Напоминание о записи завтра</b>';
+
+  var lines = [
+    headline,
+    '',
+    '✨ <b>Услуга:</b> ' + escapeTgHtml(booking.service_title),
+    '📅 <b>Дата:</b> ' + dateDisplay,
+    '🕒 <b>Время:</b> ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time),
+    '👤 <b>Мастер:</b> ' + escapeTgHtml(master.name || 'Мастер')
+  ];
+
+  if (master.address) {
+    lines.push('📍 <b>Адрес:</b> ' + escapeTgHtml(master.address));
+  }
+  if (master.note_for_clients) {
+    lines.push('📝 <b>Памятка:</b> ' + escapeTgHtml(master.note_for_clients));
+  }
+  lines.push('');
+  lines.push('Если планы изменились, запись можно отменить в приложении.');
+
+  return sendTelegramMessage(booking.client_tg_id, lines.join('\n'), {
+    inline_keyboard: [[
+      { text: '📋 Мои записи', web_app: { url: clientUrl } }
+    ]]
+  }, 'HTML');
+}
+
 function checkBotStatus() {
   var meRes = callTelegramApi('getMe', {});
   var infoRes = callTelegramApi('getWebhookInfo', {});
-  var report = { me: meRes, webhookInfo: infoRes };
+  var triggers = ScriptApp.getProjectTriggers().map(function (t) {
+    return t.getHandlerFunction();
+  });
+  var report = { me: meRes, webhookInfo: infoRes, triggers: triggers };
   logEvent('INFO', 'bot.checkBotStatus', 'Status checked', report);
   Logger.log(JSON.stringify(report));
   return report;
@@ -177,18 +282,25 @@ function handleStartCommand(chatId, fromUser, startPayload) {
     return;
   }
 
-  var masterText =
-    'Добро пожаловать в BeautyBooking!\n\n' +
-    'Здесь вы можете настроить услуги, рабочий график, принимать онлайн-записи ' +
-    'и делиться свободными окнами с клиентами.';
+  var isViral = startPayload === 'viral_master';
+  var masterText = isViral
+    ? 'Добро пожаловать в BeautyOkno! ✨\n\n' +
+      'Запустите собственную онлайн-запись в Telegram за 3 минуты:\n' +
+      '• Личная ссылка для клиентов\n' +
+      '• Автонапоминания за 24ч и 2ч\n' +
+      '• Кнопка «Скопировать свободные окна»\n\n' +
+      'Бесплатно до ' + APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT + ' онлайн-записей в месяц.'
+    : 'Добро пожаловать в BeautyOkno!\n\n' +
+      'Здесь вы можете настроить услуги, рабочий график, принимать онлайн-записи ' +
+      'и делиться свободными окнами с клиентами.';
 
   sendTelegramMessage(chatId, masterText, {
     inline_keyboard: [[
-      { text: '✨ Открыть кабинет мастера', web_app: { url: baseUrl } }
+      { text: isViral ? '✨ Создать кабинет мастера' : '✨ Открыть кабинет мастера', web_app: { url: baseUrl } }
     ]]
   });
 
-  logEvent('INFO', 'bot.start_master', 'Master opened bot', {
+  logEvent('INFO', isViral ? 'bot.start_viral_master' : 'bot.start_master', 'Master opened bot', {
     tg_id: fromUser.id || chatId,
     username: fromUser.username || ''
   });
@@ -218,9 +330,6 @@ function isNumericTgId(val) {
   return /^\d+$/.test(String(val || '').trim());
 }
 
-/**
- * Sends instant booking confirmation to client and new-booking alert to master.
- */
 function notifyNewBooking(master, booking) {
   try {
     var baseUrl = getWebAppUrl();
@@ -281,9 +390,28 @@ function notifyNewBooking(master, booking) {
   }
 }
 
-/**
- * Notifies client and master when client cancels their booking.
- */
+function notifyMasterLimitReached(master, used, limit) {
+  try {
+    if (!master || !isNumericTgId(master.tg_id)) {
+      return;
+    }
+    var baseUrl = getWebAppUrl();
+    var msg =
+      '⚠️ <b>Достигнут лимит бесплатного тарифа (' + used + '/' + limit + ')</b>\n\n' +
+      'В этом месяце вы приняли ' + used + ' онлайн-записей. ' +
+      'Новые клиенты временно не смогут записываться онлайн до начала следующего месяца или перехода на тариф PRO.\n\n' +
+      'Ручное добавление записей в кабинете мастера продолжает работать без ограничений.';
+
+    sendTelegramMessage(master.tg_id, msg, {
+      inline_keyboard: [[
+        { text: '👤 Открыть профиль', web_app: { url: baseUrl } }
+      ]]
+    }, 'HTML');
+  } catch (err) {
+    logEvent('WARN', 'bot.notifyMasterLimitReached', 'Notification error: ' + err.message, {});
+  }
+}
+
 function notifyClientCancelledBooking(master, booking) {
   try {
     var dateDisplay = formatRuDateDots(booking.date);
@@ -316,9 +444,6 @@ function notifyClientCancelledBooking(master, booking) {
   }
 }
 
-/**
- * Notifies Telegram client when master cancels or restores their booking.
- */
 function notifyBookingStatusByMaster(master, booking, prevStatus) {
   try {
     if (!booking || !isNumericTgId(booking.client_tg_id)) {

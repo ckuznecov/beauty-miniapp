@@ -13,7 +13,8 @@
   var toastTimer = null;
 
   function loadDebugConsoleIfNeeded() {
-    if (!window.APP_CONFIG || !window.APP_CONFIG.DEBUG_MODE) {
+    var debugParam = new URLSearchParams(window.location.search).get('debug') === '1';
+    if ((!window.APP_CONFIG || !window.APP_CONFIG.DEBUG_MODE) && !debugParam) {
       return;
     }
     var script = document.createElement('script');
