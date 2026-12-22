@@ -2,22 +2,16 @@
  * BeautyBooking TMA - HTTP Entrypoints, Security & API Router
  */
 
-/**
- * Health-check GET endpoint for quick browser diagnostics.
- */
 function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.1.0',
+    version: '1.2.0',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
 }
 
-/**
- * Unified POST endpoint for both Telegram Webhook (302 fix) and Mini App API.
- */
 function doPost(e) {
   try {
     var rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '';
@@ -33,30 +27,20 @@ function doPost(e) {
       return HtmlService.createHtmlOutput('OK');
     }
 
-    // Mini App API request
     var action = payload.action || '';
     var initData = payload.initData || '';
     var data = payload.data || {};
     var result = routeApiAction(action, initData, data);
     return jsonResponse(result);
   } catch (err) {
-    logEvent('ERROR', 'api.doPost', err.message, {
-      stack: err.stack
-    });
+    logEvent('ERROR', 'api.doPost', err.message, { stack: err.stack });
     return jsonResponse({ ok: false, error: err.message || 'Internal server error' });
   }
 }
 
-/**
- * Routes Mini App API actions.
- */
 function routeApiAction(action, initData, data) {
   if (action === 'ping') {
-    return {
-      ok: true,
-      pong: true,
-      timestamp: nowIso()
-    };
+    return { ok: true, pong: true, timestamp: nowIso() };
   }
 
   var auth = verifyTelegramInitData(initData);
@@ -77,87 +61,92 @@ function routeApiAction(action, initData, data) {
   if (action === 'master_bootstrap') {
     return handleMasterBootstrap(auth.user);
   }
-
   if (action === 'master_save_profile') {
     return handleMasterSaveProfile(auth.user, data);
   }
-
   if (action === 'master_save_service') {
     return handleMasterSaveService(auth.user, data);
   }
-
   if (action === 'master_toggle_service') {
     return handleMasterToggleService(auth.user, data);
+  }
+  if (action === 'master_save_weekly_schedule') {
+    return handleMasterSaveWeeklySchedule(auth.user, data);
+  }
+  if (action === 'master_save_date_exception') {
+    return handleMasterSaveDateException(auth.user, data);
+  }
+  if (action === 'master_delete_date_exception') {
+    return handleMasterDeleteDateException(auth.user, data);
   }
 
   return { ok: false, error: 'Unknown action: ' + action };
 }
 
-/**
- * Auto-registers master if needed and returns profile + services list.
- */
 function handleMasterBootstrap(tgUser) {
   var ensured = getOrCreateMaster(tgUser);
-  var services = getServicesByMasterId(tgUser.id, false);
+  var todayStr = todayDateStr();
   return {
     ok: true,
     master: ensured.master,
     is_new_master: ensured.created,
-    services: services,
+    services: getServicesByMasterId(tgUser.id, false),
+    schedules: getSchedulesByMasterId(tgUser.id),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
+    server_today: todayStr,
+    server_time: nowTimeStr(),
     free_plan_limit: APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT
   };
 }
 
-/**
- * Validates and saves master profile settings.
- */
 function handleMasterSaveProfile(tgUser, data) {
   var name = String((data && data.name) || '').trim();
   if (!name) {
     return { ok: false, error: 'Укажите ваше имя или название студии' };
   }
-
   var savedMaster = upsertMasterProfile(tgUser, data || {});
-  return {
-    ok: true,
-    master: savedMaster
-  };
+  return { ok: true, master: savedMaster };
 }
 
-/**
- * Creates or updates a master's service and returns refreshed list.
- */
 function handleMasterSaveService(tgUser, data) {
   var saved = saveMasterService(tgUser.id, data || {});
-  var services = getServicesByMasterId(tgUser.id, false);
   return {
     ok: true,
     service: saved,
-    services: services
+    services: getServicesByMasterId(tgUser.id, false)
   };
 }
 
-/**
- * Enables or hides a master's service and returns refreshed list.
- */
 function handleMasterToggleService(tgUser, data) {
   var serviceId = data && data.id ? String(data.id) : '';
   if (!serviceId) {
     return { ok: false, error: 'Не указан ID услуги' };
   }
-
   var updated = toggleMasterService(tgUser.id, serviceId, data.is_active);
-  var services = getServicesByMasterId(tgUser.id, false);
   return {
     ok: true,
     service: updated,
-    services: services
+    services: getServicesByMasterId(tgUser.id, false)
   };
 }
 
-/**
- * Formats Telegram user object for frontend.
- */
+function handleMasterSaveWeeklySchedule(tgUser, data) {
+  var days = data && Array.isArray(data.days) ? data.days : [];
+  var schedules = saveMasterWeeklySchedule(tgUser.id, days);
+  return { ok: true, schedules: schedules };
+}
+
+function handleMasterSaveDateException(tgUser, data) {
+  var schedules = saveMasterDateException(tgUser.id, data || {});
+  return { ok: true, schedules: schedules };
+}
+
+function handleMasterDeleteDateException(tgUser, data) {
+  var excId = data && data.id ? String(data.id) : '';
+  var schedules = deleteMasterDateException(tgUser.id, excId);
+  return { ok: true, schedules: schedules };
+}
+
 function serializeTgUser(user) {
   return {
     tg_id: String(user.id),
@@ -169,8 +158,6 @@ function serializeTgUser(user) {
 
 /**
  * Validates Telegram WebApp initData using HMAC-SHA256.
- * Spec: secret_key = HMAC_SHA256("WebAppData", bot_token)
- *       hash = hex(HMAC_SHA256(secret_key, data_check_string))
  */
 function verifyTelegramInitData(initDataStr) {
   try {
@@ -228,9 +215,6 @@ function verifyTelegramInitData(initDataStr) {
   }
 }
 
-/**
- * Parses URL-encoded query string into key-value object.
- */
 function parseQueryString(qs) {
   var result = {};
   var pairs = qs.split('&');
@@ -249,9 +233,6 @@ function parseQueryString(qs) {
   return result;
 }
 
-/**
- * Converts GAS signed byte array to lowercase hex string.
- */
 function bytesToHex(bytes) {
   var hex = [];
   for (var i = 0; i < bytes.length; i++) {
@@ -261,9 +242,6 @@ function bytesToHex(bytes) {
   return hex.join('');
 }
 
-/**
- * Constant-time string comparison to mitigate timing attacks.
- */
 function constantTimeEquals(a, b) {
   if (a.length !== b.length) {
     return false;
@@ -275,9 +253,6 @@ function constantTimeEquals(a, b) {
   return diff === 0;
 }
 
-/**
- * Returns standard JSON HTTP response for Mini App requests.
- */
 function jsonResponse(obj) {
   return ContentService
     .createTextOutput(JSON.stringify(obj))

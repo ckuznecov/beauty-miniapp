@@ -87,9 +87,6 @@ var TEXT_FORMAT_COLUMNS = [
   'timestamp'
 ];
 
-/**
- * Reads a script property with optional fallback.
- */
 function getConfigProp(key, fallback) {
   var value = PropertiesService.getScriptProperties().getProperty(key);
   if (value !== null && value !== '') {
@@ -98,9 +95,6 @@ function getConfigProp(key, fallback) {
   return typeof fallback !== 'undefined' ? fallback : '';
 }
 
-/**
- * Returns active spreadsheet or opens by SPREADSHEET_ID script property.
- */
 function getSpreadsheet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (ss) {
@@ -113,23 +107,22 @@ function getSpreadsheet() {
   throw new Error('Spreadsheet not found. Bind script to Google Sheet or set SPREADSHEET_ID.');
 }
 
-/**
- * Returns current formatted timestamp in project timezone.
- */
 function nowIso() {
   return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
 }
 
-/**
- * Generates short prefixed unique ID.
- */
+function todayDateStr() {
+  return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
+}
+
+function nowTimeStr() {
+  return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'HH:mm');
+}
+
 function generateId(prefix) {
   return prefix + '_' + Utilities.getUuid().replace(/-/g, '').slice(0, 10);
 }
 
-/**
- * Normalizes spreadsheet boolean values (boolean, string, number).
- */
 function toBool(val, defaultVal) {
   if (val === true || val === 1) {
     return true;
@@ -147,6 +140,44 @@ function toBool(val, defaultVal) {
     }
   }
   return typeof defaultVal === 'boolean' ? defaultVal : false;
+}
+
+function normalizeDateCell(val) {
+  if (!val) {
+    return '';
+  }
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  }
+  return String(val).trim();
+}
+
+function normalizeTimeCell(val) {
+  if (!val) {
+    return '';
+  }
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'HH:mm');
+  }
+  var str = String(val).trim();
+  var m = /^(\d{1,2}):(\d{2})/.exec(str);
+  if (m) {
+    return ('0' + m[1]).slice(-2) + ':' + m[2];
+  }
+  return str;
+}
+
+function isValidTimeStr(str) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(str);
+}
+
+function isValidDateStr(str) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(str);
+}
+
+function timeStrToMinutes(str) {
+  var parts = String(str || '').split(':');
+  return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
 }
 
 /**
@@ -169,7 +200,6 @@ function initDatabase() {
     } else {
       verified.push(name);
     }
-
     setupSheetHeaders(sheet, headers);
   }
 
@@ -181,9 +211,6 @@ function initDatabase() {
   return summary;
 }
 
-/**
- * Sets header row, styling, frozen row and plain-text column formatting.
- */
 function setupSheetHeaders(sheet, headers) {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
@@ -200,9 +227,6 @@ function setupSheetHeaders(sheet, headers) {
   }
 }
 
-/**
- * Removes default empty Sheet1 / Лист1 if unused.
- */
 function removeEmptyDefaultSheet(ss) {
   var candidates = ['Sheet1', 'Лист1'];
   for (var i = 0; i < candidates.length; i++) {
@@ -213,9 +237,6 @@ function removeEmptyDefaultSheet(ss) {
   }
 }
 
-/**
- * Returns sheet by schema name, creating it if missing.
- */
 function getSheet(sheetName) {
   var ss = getSpreadsheet();
   var sheet = ss.getSheetByName(sheetName);
@@ -229,9 +250,6 @@ function getSheet(sheetName) {
   return sheet;
 }
 
-/**
- * Reads all rows from a sheet as an array of objects.
- */
 function readSheetObjects(sheetName) {
   var sheet = getSheet(sheetName);
   var lastRow = sheet.getLastRow();
@@ -252,9 +270,6 @@ function readSheetObjects(sheetName) {
   return rows;
 }
 
-/**
- * Builds an ordered row array from an object using DB_SCHEMA headers.
- */
 function objectToRow(sheetName, dataObj) {
   var headers = DB_SCHEMA[sheetName];
   var row = [];
@@ -266,9 +281,6 @@ function objectToRow(sheetName, dataObj) {
   return row;
 }
 
-/**
- * Appends a single object to a sheet following DB_SCHEMA column order.
- */
 function appendRowObject(sheetName, dataObj) {
   var sheet = getSheet(sheetName);
   var row = objectToRow(sheetName, dataObj);
@@ -276,9 +288,6 @@ function appendRowObject(sheetName, dataObj) {
   return row;
 }
 
-/**
- * Overwrites an existing row (1-based index >= 2) using DB_SCHEMA column order.
- */
 function updateRowObject(sheetName, rowIndex, dataObj) {
   var sheet = getSheet(sheetName);
   var headers = DB_SCHEMA[sheetName];
@@ -287,9 +296,8 @@ function updateRowObject(sheetName, rowIndex, dataObj) {
   return row;
 }
 
-/**
- * Formats master row into clean API object.
- */
+/* ============================ MASTERS ============================ */
+
 function serializeMaster(row) {
   return {
     tg_id: String(row.tg_id || ''),
@@ -304,9 +312,6 @@ function serializeMaster(row) {
   };
 }
 
-/**
- * Finds master record by Telegram ID.
- */
 function findMasterByTgId(tgId) {
   var target = String(tgId);
   var masters = readSheetObjects('masters');
@@ -318,9 +323,6 @@ function findMasterByTgId(tgId) {
   return null;
 }
 
-/**
- * Returns existing master or auto-registers a new free-plan master inside lock.
- */
 function getOrCreateMaster(tgUser) {
   var tgId = String(tgUser.id);
   var existing = findMasterByTgId(tgId);
@@ -356,9 +358,6 @@ function getOrCreateMaster(tgUser) {
   });
 }
 
-/**
- * Updates master profile fields safely inside ScriptLock.
- */
 function upsertMasterProfile(tgUser, profileData) {
   var tgId = String(tgUser.id);
   return withScriptLock(function () {
@@ -385,14 +384,12 @@ function upsertMasterProfile(tgUser, profileData) {
     } else {
       appendRowObject('masters', record);
     }
-
     return serializeMaster(record);
   });
 }
 
-/**
- * Formats service row into clean API object.
- */
+/* ============================ SERVICES ============================ */
+
 function serializeService(row) {
   return {
     id: String(row.id || ''),
@@ -404,9 +401,6 @@ function serializeService(row) {
   };
 }
 
-/**
- * Lists all services belonging to a master.
- */
 function getServicesByMasterId(masterId, onlyActive) {
   var target = String(masterId);
   var rows = readSheetObjects('services');
@@ -423,9 +417,6 @@ function getServicesByMasterId(masterId, onlyActive) {
   return result;
 }
 
-/**
- * Creates or updates a master's service inside ScriptLock.
- */
 function saveMasterService(masterId, serviceData) {
   var targetMaster = String(masterId);
   return withScriptLock(function () {
@@ -433,12 +424,10 @@ function saveMasterService(masterId, serviceData) {
     if (!title) {
       throw new Error('Укажите название услуги');
     }
-
     var price = Number(serviceData.price);
     if (isNaN(price) || price < 0 || price > 1000000) {
       throw new Error('Укажите корректную цену');
     }
-
     var durationMin = parseInt(serviceData.duration_min, 10);
     if (isNaN(durationMin) || durationMin < 10 || durationMin > 600) {
       throw new Error('Длительность должна быть от 10 до 600 минут');
@@ -482,9 +471,6 @@ function saveMasterService(masterId, serviceData) {
   });
 }
 
-/**
- * Toggles active/hidden visibility flag for a master's service.
- */
 function toggleMasterService(masterId, serviceId, isActive) {
   var targetMaster = String(masterId);
   var targetId = String(serviceId || '').trim();
@@ -512,9 +498,220 @@ function toggleMasterService(masterId, serviceId, isActive) {
   });
 }
 
+/* ============================ SCHEDULES ============================ */
+
+function serializeSchedule(row) {
+  var dayVal = row.day_of_week !== '' && row.day_of_week !== null ? Number(row.day_of_week) : '';
+  return {
+    id: String(row.id || ''),
+    master_id: String(row.master_id || ''),
+    day_of_week: isNaN(dayVal) ? '' : dayVal,
+    specific_date: normalizeDateCell(row.specific_date),
+    start_time: normalizeTimeCell(row.start_time),
+    end_time: normalizeTimeCell(row.end_time),
+    is_day_off: toBool(row.is_day_off, false)
+  };
+}
+
+function getSchedulesByMasterId(masterId) {
+  var target = String(masterId);
+  var rows = readSheetObjects('schedules');
+  var result = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].master_id) === target) {
+      result.push(serializeSchedule(rows[i]));
+    }
+  }
+  return result;
+}
+
 /**
- * Executes callback inside ScriptLock to prevent race conditions and double bookings.
+ * Atomically upserts all 7 weekly schedule days (day_of_week: 1..7) for a master.
  */
+function saveMasterWeeklySchedule(masterId, daysList) {
+  var targetMaster = String(masterId);
+  if (!Array.isArray(daysList) || daysList.length === 0) {
+    throw new Error('Не переданы данные недельного графика');
+  }
+
+  return withScriptLock(function () {
+    var existingRows = readSheetObjects('schedules');
+    var weeklyByDay = {};
+
+    for (var i = 0; i < existingRows.length; i++) {
+      var r = existingRows[i];
+      if (String(r.master_id) === targetMaster && !normalizeDateCell(r.specific_date)) {
+        var dow = Number(r.day_of_week);
+        if (dow >= 1 && dow <= 7) {
+          weeklyByDay[dow] = r;
+        }
+      }
+    }
+
+    for (var d = 0; d < daysList.length; d++) {
+      var item = daysList[d];
+      var dayNum = parseInt(item.day_of_week, 10);
+      if (isNaN(dayNum) || dayNum < 1 || dayNum > 7) {
+        continue;
+      }
+
+      var isDayOff = toBool(item.is_day_off, false);
+      var startTime = normalizeTimeCell(item.start_time || '10:00');
+      var endTime = normalizeTimeCell(item.end_time || '19:00');
+
+      if (!isDayOff) {
+        if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) {
+          throw new Error('Некорректный формат времени (ЧЧ:ММ)');
+        }
+        if (timeStrToMinutes(startTime) >= timeStrToMinutes(endTime)) {
+          throw new Error('Время окончания должно быть позже времени начала');
+        }
+      }
+
+      var existing = weeklyByDay[dayNum];
+      var record = {
+        id: existing ? String(existing.id) : generateId('sch'),
+        master_id: targetMaster,
+        day_of_week: dayNum,
+        specific_date: '',
+        start_time: isDayOff ? '' : startTime,
+        end_time: isDayOff ? '' : endTime,
+        is_day_off: isDayOff
+      };
+
+      if (existing) {
+        updateRowObject('schedules', existing._row, record);
+      } else {
+        appendRowObject('schedules', record);
+      }
+    }
+
+    return getSchedulesByMasterId(targetMaster);
+  });
+}
+
+/**
+ * Upserts a specific-date schedule override (day off or custom hours).
+ */
+function saveMasterDateException(masterId, excData) {
+  var targetMaster = String(masterId);
+  var specificDate = normalizeDateCell(excData && excData.specific_date);
+  if (!isValidDateStr(specificDate)) {
+    throw new Error('Укажите корректную дату (ГГГГ-ММ-ДД)');
+  }
+
+  var isDayOff = toBool(excData.is_day_off, true);
+  var startTime = normalizeTimeCell(excData.start_time || '10:00');
+  var endTime = normalizeTimeCell(excData.end_time || '19:00');
+
+  if (!isDayOff) {
+    if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) {
+      throw new Error('Некорректный формат времени');
+    }
+    if (timeStrToMinutes(startTime) >= timeStrToMinutes(endTime)) {
+      throw new Error('Время окончания должно быть позже времени начала');
+    }
+  }
+
+  return withScriptLock(function () {
+    var rows = readSheetObjects('schedules');
+    var existing = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (
+        String(rows[i].master_id) === targetMaster &&
+        normalizeDateCell(rows[i].specific_date) === specificDate
+      ) {
+        existing = rows[i];
+        break;
+      }
+    }
+
+    var record = {
+      id: existing ? String(existing.id) : generateId('exc'),
+      master_id: targetMaster,
+      day_of_week: '',
+      specific_date: specificDate,
+      start_time: isDayOff ? '' : startTime,
+      end_time: isDayOff ? '' : endTime,
+      is_day_off: isDayOff
+    };
+
+    if (existing) {
+      updateRowObject('schedules', existing._row, record);
+    } else {
+      appendRowObject('schedules', record);
+    }
+
+    return getSchedulesByMasterId(targetMaster);
+  });
+}
+
+/**
+ * Deletes a specific-date exception belonging to a master.
+ */
+function deleteMasterDateException(masterId, excId) {
+  var targetMaster = String(masterId);
+  var targetId = String(excId || '').trim();
+  if (!targetId) {
+    throw new Error('Не указан ID исключения');
+  }
+
+  return withScriptLock(function () {
+    var rows = readSheetObjects('schedules');
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === targetId) {
+        if (String(rows[i].master_id) !== targetMaster) {
+          throw new Error('Нет доступа к этой записи графика');
+        }
+        getSheet('schedules').deleteRow(rows[i]._row);
+        return getSchedulesByMasterId(targetMaster);
+      }
+    }
+    throw new Error('Исключение не найдено');
+  });
+}
+
+/* ============================ BOOKINGS (READ) ============================ */
+
+function serializeBookingSlot(row) {
+  return {
+    id: String(row.id || ''),
+    date: normalizeDateCell(row.date),
+    start_time: normalizeTimeCell(row.start_time),
+    end_time: normalizeTimeCell(row.end_time),
+    status: String(row.status || 'confirmed')
+  };
+}
+
+/**
+ * Returns active bookings from a given date onward for slot availability calculations.
+ */
+function getActiveBookingSlots(masterId, fromDateStr) {
+  var target = String(masterId);
+  var minDate = fromDateStr || todayDateStr();
+  var rows = readSheetObjects('bookings');
+  var result = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (String(r.master_id) !== target) {
+      continue;
+    }
+    var status = String(r.status || '').toLowerCase();
+    if (status === 'cancelled') {
+      continue;
+    }
+    var dateVal = normalizeDateCell(r.date);
+    if (dateVal && dateVal >= minDate) {
+      result.push(serializeBookingSlot(r));
+    }
+  }
+  return result;
+}
+
+/* ============================ LOCK & LOGS ============================ */
+
 function withScriptLock(callback, timeoutMs) {
   var lock = LockService.getScriptLock();
   var waitMs = timeoutMs || 15000;
@@ -529,9 +726,6 @@ function withScriptLock(callback, timeoutMs) {
   }
 }
 
-/**
- * Writes structured log entry to the logs sheet without throwing.
- */
 function logEvent(level, source, message, payload) {
   try {
     var serialized = '';

@@ -11,9 +11,6 @@
     return '';
   }
 
-  /**
-   * Sends an API action via CORS-safe POST (text/plain avoids GAS OPTIONS preflight).
-   */
   async function request(action, data, options) {
     var opts = options || {};
     var timeoutMs = opts.timeoutMs || window.APP_CONFIG.REQUEST_TIMEOUT_MS || 20000;
@@ -88,6 +85,15 @@
     },
     masterToggleService: function (serviceId, isActive) {
       return request('master_toggle_service', { id: serviceId, is_active: isActive });
+    },
+    masterSaveWeeklySchedule: function (days) {
+      return request('master_save_weekly_schedule', { days: days });
+    },
+    masterSaveDateException: function (excData) {
+      return request('master_save_date_exception', excData);
+    },
+    masterDeleteDateException: function (excId) {
+      return request('master_delete_date_exception', { id: excId });
     }
   };
 })();
