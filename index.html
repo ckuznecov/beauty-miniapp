@@ -1,1 +1,88 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="format-detection" content="telephone=no">
+  <title>BeautyBooking — Онлайн-запись</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="css/style.css?v=1">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Loading Screen -->
+    <section id="screen-loading" class="screen screen--active">
+      <div class="center-box">
+        <div class="spinner" aria-label="Загрузка"></div>
+        <p class="muted-text" id="loading-text">Подключаемся к Telegram…</p>
+      </div>
+    </section>
 
+    <!-- Error Screen -->
+    <section id="screen-error" class="screen">
+      <div class="center-box">
+        <div class="status-icon status-icon--error">!</div>
+        <h2 class="screen-title" id="error-title">Не удалось загрузить</h2>
+        <p class="muted-text" id="error-message">Проверьте подключение к интернету и откройте приложение заново из бота.</p>
+        <button type="button" class="btn btn--primary" id="btn-retry">Повторить</button>
+      </div>
+    </section>
+
+    <!-- Master Screen Shell -->
+    <section id="screen-master" class="screen">
+      <header class="app-header">
+        <div class="app-header__top">
+          <div>
+            <h1 class="app-header__title">Кабинет мастера</h1>
+            <p class="app-header__subtitle" id="master-header-sub">Загрузка профиля…</p>
+          </div>
+          <span class="badge badge--accent" id="master-role-badge">Мастер</span>
+        </div>
+      </header>
+
+      <main class="screen-content" id="master-content"></main>
+
+      <nav class="bottom-nav" id="master-nav" aria-label="Навигация мастера">
+        <button type="button" class="bottom-nav__item bottom-nav__item--active" data-tab="bookings">
+          <span class="bottom-nav__icon">📋</span>
+          <span class="bottom-nav__label">Записи</span>
+        </button>
+        <button type="button" class="bottom-nav__item" data-tab="schedule">
+          <span class="bottom-nav__icon">🗓️</span>
+          <span class="bottom-nav__label">График</span>
+        </button>
+        <button type="button" class="bottom-nav__item" data-tab="services">
+          <span class="bottom-nav__icon">✨</span>
+          <span class="bottom-nav__label">Услуги</span>
+        </button>
+        <button type="button" class="bottom-nav__item" data-tab="profile">
+          <span class="bottom-nav__icon">👤</span>
+          <span class="bottom-nav__label">Профиль</span>
+        </button>
+      </nav>
+    </section>
+
+    <!-- Client Screen Shell -->
+    <section id="screen-client" class="screen">
+      <header class="app-header">
+        <div class="app-header__top">
+          <div>
+            <h1 class="app-header__title" id="client-header-title">Онлайн-запись</h1>
+            <p class="app-header__subtitle" id="client-header-sub">Выберите услугу и удобное время</p>
+          </div>
+          <span class="badge badge--success">Клиент</span>
+        </div>
+      </header>
+
+      <main class="screen-content" id="client-content"></main>
+    </section>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="js/config.js?v=1"></script>
+  <script src="js/api.js?v=1"></script>
+  <script src="js/app.js?v=1"></script>
+</body>
+</html>
