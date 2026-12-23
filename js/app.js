@@ -1,5 +1,5 @@
 /**
- * BeautyBooking TMA - Application Bootstrap, Theme Sync, Modal & Router
+ * Okoshko TMA - Application Bootstrap, Theme Sync, Haptics, Modal & Router
  */
 (function () {
   var state = {
@@ -12,6 +12,42 @@
 
   var toastTimer = null;
   var erudaBootstrapped = false;
+
+  /**
+   * Safe wrapper for Telegram WebApp HapticFeedback.
+   */
+  var haptic = {
+    impact: function (style) {
+      try {
+        var hf = state.tg && state.tg.HapticFeedback;
+        if (hf && typeof hf.impactOccurred === 'function') {
+          hf.impactOccurred(style || 'light');
+        }
+      } catch (err) {
+        // Ignore unsupported clients
+      }
+    },
+    notification: function (type) {
+      try {
+        var hf = state.tg && state.tg.HapticFeedback;
+        if (hf && typeof hf.notificationOccurred === 'function') {
+          hf.notificationOccurred(type || 'success');
+        }
+      } catch (err) {
+        // Ignore unsupported clients
+      }
+    },
+    selection: function () {
+      try {
+        var hf = state.tg && state.tg.HapticFeedback;
+        if (hf && typeof hf.selectionChanged === 'function') {
+          hf.selectionChanged();
+        }
+      } catch (err) {
+        // Ignore unsupported clients
+      }
+    }
+  };
 
   /**
    * Checks whether Eruda debug console should be enabled for the current session/user.
@@ -80,7 +116,7 @@
     script.onload = function () {
       if (window.eruda) {
         window.eruda.init();
-        console.log('[BeautyOkno] Eruda active, v' + (window.APP_CONFIG && window.APP_CONFIG.APP_VERSION));
+        console.log('[Okoshko] Eruda active, v' + (window.APP_CONFIG && window.APP_CONFIG.APP_VERSION));
       }
     };
     document.head.appendChild(script);
@@ -91,6 +127,8 @@
     state.tg = tg;
 
     if (!tg) {
+      var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute('data-theme', prefersDark ? 'dark' : 'light');
       return;
     }
 
@@ -106,14 +144,16 @@
   }
 
   function syncTelegramTheme(tg) {
-    var scheme = tg.colorScheme || 'light';
+    var scheme = tg.colorScheme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', scheme);
     try {
-      if (tg.themeParams && tg.themeParams.secondary_bg_color && typeof tg.setBackgroundColor === 'function') {
-        tg.setBackgroundColor(tg.themeParams.secondary_bg_color);
+      var bgHex = scheme === 'dark' ? '#14121D' : '#F4F2F7';
+      var headerHex = scheme === 'dark' ? '#181622' : '#FFFFFF';
+      if (typeof tg.setBackgroundColor === 'function') {
+        tg.setBackgroundColor(bgHex);
       }
-      if (tg.themeParams && tg.themeParams.bg_color && typeof tg.setHeaderColor === 'function') {
-        tg.setHeaderColor(tg.themeParams.bg_color);
+      if (typeof tg.setHeaderColor === 'function') {
+        tg.setHeaderColor(headerHex);
       }
     } catch (err) {
       console.warn('[Theme] Sync warning:', err.message);
@@ -159,13 +199,18 @@
     document.getElementById('modal-body').innerHTML = bodyHtml || '';
     backdrop.classList.add('modal-backdrop--open');
     backdrop.setAttribute('aria-hidden', 'false');
+    haptic.impact('light');
   }
 
   function closeModal() {
     var backdrop = document.getElementById('modal-backdrop');
     backdrop.classList.remove('modal-backdrop--open');
     backdrop.setAttribute('aria-hidden', 'true');
-    document.getElementById('modal-body').innerHTML = '';
+    setTimeout(function () {
+      if (!backdrop.classList.contains('modal-backdrop--open')) {
+        document.getElementById('modal-body').innerHTML = '';
+      }
+    }, 240);
   }
 
   function escapeHtml(str) {
@@ -192,6 +237,7 @@
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
+        haptic.notification('success');
         showToast('Скопировано в буфер обмена');
         return;
       }
@@ -208,6 +254,7 @@
     textarea.select();
     try {
       document.execCommand('copy');
+      haptic.notification('success');
       showToast('Скопировано в буфер обмена');
     } catch (err) {
       showToast('Не удалось скопировать');
@@ -223,6 +270,7 @@
         if (!btn) {
           return;
         }
+        haptic.impact('light');
         var tab = btn.getAttribute('data-tab') || 'profile';
         if (window.MasterModule) {
           window.MasterModule.setTab(tab);
@@ -232,7 +280,10 @@
 
     var retryBtn = document.getElementById('btn-retry');
     if (retryBtn) {
-      retryBtn.addEventListener('click', bootstrap);
+      retryBtn.addEventListener('click', function () {
+        haptic.impact('light');
+        bootstrap();
+      });
     }
 
     var closeBtn = document.getElementById('modal-close');
@@ -294,6 +345,7 @@
     escapeHtml: escapeHtml,
     openModal: openModal,
     closeModal: closeModal,
+    haptic: haptic,
     getState: function () {
       return state;
     }

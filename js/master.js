@@ -1,5 +1,5 @@
 /**
- * BeautyBooking TMA - Master Cabinet Module
+ * Okoshko TMA - Master Cabinet Module
  * Tabs: Bookings (+ Manual add & Client Notes), Schedule (+ Free Windows), Services, Profile.
  */
 (function () {
@@ -22,11 +22,16 @@
     bookingFilter: 'upcoming', // 'today' | 'upcoming' | 'history'
     weeklyDraft: [],
     freeWinServiceId: '',
-    freeWinStepMin: 60
+    freeWinStepMin: 60,
+    freeWinExpanded: false
   };
 
   function esc(val) {
     return window.AppUI.escapeHtml(val);
+  }
+
+  function ico(name, size) {
+    return window.Icons ? window.Icons.get(name, size || 16) : '';
   }
 
   function formatPrice(price) {
@@ -87,6 +92,7 @@
     var m = masterState.master || {};
     document.getElementById('master-header-title').textContent = m.name || 'Кабинет мастера';
     document.getElementById('master-header-sub').textContent = m.specialty || 'Заполните специализацию в профиле';
+
     var pu = masterState.planUsage;
     var badgeEl = document.getElementById('master-plan-badge');
     if (pu && pu.is_pro) {
@@ -176,11 +182,11 @@
 
       listHtml =
         '<div class="card empty-state">' +
-          '<div class="empty-state__icon">📋</div>' +
-          '<h3 class="card__title">Пусто</h3>' +
+          '<div class="empty-medallion">' + ico('calendar-check', 26) + '</div>' +
+          '<h3 class="card__title">Пока нет записей</h3>' +
           '<p class="card__text">' + esc(emptyMsg) + '</p>' +
           '<div class="btn-row">' +
-            '<button type="button" class="btn btn--primary" id="btn-empty-manual">+ Записать клиента</button>' +
+            '<button type="button" class="btn btn--primary" id="btn-empty-manual">' + ico('plus', 16) + '<span>Новая запись</span></button>' +
             '<button type="button" class="btn btn--secondary" id="btn-empty-windows">Свободные окна</button>' +
           '</div>' +
         '</div>';
@@ -207,14 +213,17 @@
     container.innerHTML =
       limitBannerHtml +
       '<div class="card">' +
-        '<div class="card__header">' +
+        '<div class="card__header card__header--tight">' +
           '<div>' +
             '<h2 class="card__title">Записи клиентов</h2>' +
-            '<p class="card__text">Сегодня: ' + buckets.today.length + ' · Предстоящих: ' + buckets.upcoming.length + '</p>' +
+            '<div class="stat-pills">' +
+              '<span class="stat-pill">Сегодня <b>' + buckets.today.length + '</b></span>' +
+              '<span class="stat-pill">Предстоящих <b>' + buckets.upcoming.length + '</b></span>' +
+            '</div>' +
           '</div>' +
           '<div class="header-actions">' +
-            '<button type="button" class="icon-btn" id="btn-refresh-bookings" title="Обновить" aria-label="Обновить">↻</button>' +
-            '<button type="button" class="btn btn--primary btn--sm" id="btn-add-manual">+ Записать</button>' +
+            '<button type="button" class="icon-btn" id="btn-refresh-bookings" title="Обновить" aria-label="Обновить">' + ico('refresh', 17) + '</button>' +
+            '<button type="button" class="btn btn--primary btn--sm" id="btn-add-manual">' + ico('plus', 15) + '<span>Запись</span></button>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -230,7 +239,7 @@
     var dateLabel = isToday ? 'Сегодня' : utils.formatShortDate(b.date);
     var status = String(b.status || 'confirmed').toLowerCase();
 
-    var badgeHtml = '<span class="badge badge--success">Подтверждена</span>';
+    var badgeHtml = '<span class="badge badge--accent">Подтверждена</span>';
     if (status === 'cancelled') {
       badgeHtml = '<span class="badge badge--danger">Отменена</span>';
     } else if (status === 'completed') {
@@ -240,10 +249,12 @@
     var noteKey = getClientNoteKey(b);
     var noteObj = masterState.clientNotes[noteKey];
     var noteHtml = noteObj && noteObj.note
-      ? '<div class="client-note-box">📝 ' + esc(noteObj.note) + '</div>'
+      ? '<div class="client-note-box">' + ico('file-text', 15) + '<span>' + esc(noteObj.note) + '</span></div>'
       : '';
 
-    var contactParts = ['<span>👤 <b>' + esc(b.client_name || 'Клиент') + '</b></span>'];
+    var contactParts = [
+      '<span class="client-chip">' + ico('user', 14) + '<b>' + esc(b.client_name || 'Клиент') + '</b></span>'
+    ];
     if (b.client_username) {
       contactParts.push(
         '<a href="https://t.me/' + esc(b.client_username) + '" class="inline-link" data-tg-user="' + esc(b.client_username) + '">@' + esc(b.client_username) + '</a>'
@@ -251,22 +262,31 @@
     }
     if (b.client_phone) {
       var cleanTel = String(b.client_phone).replace(/[^\d+]/g, '');
-      contactParts.push('<a href="tel:' + esc(cleanTel) + '" class="inline-link">📞 ' + esc(b.client_phone) + '</a>');
+      contactParts.push(
+        '<a href="tel:' + esc(cleanTel) + '" class="inline-link">' + ico('phone', 14) + '<span>' + esc(b.client_phone) + '</span></a>'
+      );
     }
     if (!b.client_tg_id) {
       contactParts.push('<span class="badge badge--muted">Вручную</span>');
     }
 
     var actionBtns = [
-      '<button type="button" class="btn btn--secondary btn--sm" data-note-booking="' + esc(b.id) + '">' + (noteObj ? '📝 Изм. заметку' : '📝 Заметка') + '</button>'
+      '<button type="button" class="btn btn--secondary btn--sm" data-note-booking="' + esc(b.id) + '">' + ico('file-text', 14) + '<span>Заметка</span></button>'
     ];
 
     if (status === 'confirmed') {
-      actionBtns.push('<button type="button" class="btn btn--success btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="completed">✓ Завершить</button>');
-      actionBtns.push('<button type="button" class="btn btn--danger btn--sm" data-cancel-master="' + esc(b.id) + '">✕ Отменить</button>');
+      actionBtns.push('<button type="button" class="btn btn--soft-accent btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="completed">' + ico('check', 14) + '<span>Завершить</span></button>');
+      actionBtns.push('<button type="button" class="btn btn--danger btn--sm" data-cancel-master="' + esc(b.id) + '">' + ico('x', 14) + '<span>Отменить</span></button>');
     } else if (status === 'cancelled' && b.date >= masterState.serverToday) {
-      actionBtns.push('<button type="button" class="btn btn--success btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="confirmed">↺ Восстановить</button>');
+      actionBtns.push('<button type="button" class="btn btn--soft-accent btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="confirmed">' + ico('rotate-ccw', 14) + '<span>Вернуть</span></button>');
     }
+
+    var reminderHtml = b.client_tg_id && status === 'confirmed' && b.date >= masterState.serverToday
+      ? '<div class="reminder-tags">' +
+          '<span class="reminder-tag' + (b.reminded_24h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_24h ? 'check' : 'clock', 12) + '<span>24ч</span></span>' +
+          '<span class="reminder-tag' + (b.reminded_2h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_2h ? 'check' : 'clock', 12) + '<span>2ч</span></span>' +
+        '</div>'
+      : '';
 
     return (
       '<article class="booking-card' + (status === 'cancelled' ? ' booking-card--muted' : '') + '">' +
@@ -278,12 +298,7 @@
           badgeHtml +
         '</div>' +
         '<div class="booking-card__client">' + contactParts.join('') + '</div>' +
-        (b.client_tg_id && status === 'confirmed' && b.date >= masterState.serverToday
-          ? '<div class="reminder-tags">' +
-              '<span class="reminder-tag' + (b.reminded_24h ? ' reminder-tag--sent' : '') + '">' + (b.reminded_24h ? '✓ Напомн. 24ч' : '⏳ 24ч') + '</span>' +
-              '<span class="reminder-tag' + (b.reminded_2h ? ' reminder-tag--sent' : '') + '">' + (b.reminded_2h ? '✓ Напомн. 2ч' : '⏳ 2ч') + '</span>' +
-            '</div>'
-          : '') +
+        reminderHtml +
         noteHtml +
         '<div class="booking-actions">' + actionBtns.join('') + '</div>' +
       '</article>'
@@ -296,6 +311,7 @@
       if (!btn) {
         return;
       }
+      window.AppUI.haptic.impact('light');
       masterState.bookingFilter = btn.getAttribute('data-bfilter');
       renderBookingsTab();
     });
@@ -308,11 +324,15 @@
     }
     var emptyWindows = document.getElementById('btn-empty-windows');
     if (emptyWindows) {
-      emptyWindows.addEventListener('click', function () { setTab('schedule'); });
+      emptyWindows.addEventListener('click', function () {
+        window.AppUI.haptic.impact('light');
+        setTab('schedule');
+      });
     }
 
     document.getElementById('btn-refresh-bookings').addEventListener('click', async function (e) {
       var btn = e.currentTarget;
+      window.AppUI.haptic.impact('light');
       btn.disabled = true;
       try {
         var res = await window.API.masterGetBookings();
@@ -337,11 +357,8 @@
     for (var t = 0; t < tgLinks.length; t++) {
       tgLinks[t].addEventListener('click', function (e) {
         var username = e.currentTarget.getAttribute('data-tg-user');
-        var tg = window.Telegram && window.Telegram.WebApp;
-        if (tg && typeof tg.openTelegramLink === 'function') {
-          e.preventDefault();
-          tg.openTelegramLink('https://t.me/' + username);
-        }
+        e.preventDefault();
+        window.AppUI.openTelegramUrl('https://t.me/' + username);
       });
     }
 
@@ -390,6 +407,7 @@
       updateHeader();
       window.AppUI.closeModal();
       renderBookingsTab();
+      window.AppUI.haptic.notification('success');
       var labels = { completed: 'Запись завершена', cancelled: 'Запись отменена', confirmed: 'Запись восстановлена' };
       window.AppUI.showToast(labels[nextStatus] || 'Статус обновлён');
     } catch (err) {
@@ -411,7 +429,7 @@
       '<p class="form-hint" style="margin-bottom:14px;">' + esc(notifyNote) + '</p>' +
       '<div class="btn-row">' +
         '<button type="button" class="btn btn--secondary" id="btn-keep-m-bkg">Назад</button>' +
-        '<button type="button" class="btn btn--danger" id="btn-confirm-m-cancel">Отменить запись</button>' +
+        '<button type="button" class="btn btn--danger" id="btn-confirm-m-cancel">Отменить</button>' +
       '</div>';
 
     window.AppUI.openModal('Отмена записи', bodyHtml);
@@ -428,9 +446,9 @@
 
     var bodyHtml =
       '<form id="client-note-form">' +
-        '<p class="card__text" style="margin-bottom:10px;">Приватная заметка о клиенте <b>' + esc(booking.client_name) + '</b>. Клиент её не видит.</p>' +
+        '<p class="card__text" style="margin-bottom:12px;">Приватная заметка о клиенте <b>' + esc(booking.client_name) + '</b>. Клиент её не видит.</p>' +
         '<div class="form-group">' +
-          '<label class="form-label" for="cn-text">Заметка (предпочтения, формула краски, аллергия…)</label>' +
+          '<label class="form-label" for="cn-text">Заметка (предпочтения, формула, аллергия…)</label>' +
           '<textarea class="textarea" id="cn-text" maxlength="500" placeholder="Например: база жёсткая, любит кофе без сахара, форма мягкий квадрат">' + esc(curNote) + '</textarea>' +
           '<span class="form-hint">Оставьте поле пустым и сохраните, чтобы удалить заметку.</span>' +
         '</div>' +
@@ -455,6 +473,7 @@
         masterState.clientNotes = res.client_notes || {};
         window.AppUI.closeModal();
         renderBookingsTab();
+        window.AppUI.haptic.notification('success');
         window.AppUI.showToast(text ? 'Заметка сохранена' : 'Заметка удалена');
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);
@@ -524,7 +543,7 @@
         '</div>' +
       '</form>';
 
-    window.AppUI.openModal('Записать клиента вручную', formHtml);
+    window.AppUI.openModal('Новая запись вручную', formHtml);
 
     document.getElementById('btn-cancel-mb').addEventListener('click', window.AppUI.closeModal);
 
@@ -568,6 +587,7 @@
         masterState.bookingFilter = payload.date === masterState.serverToday ? 'today' : 'upcoming';
         window.AppUI.closeModal();
         renderBookingsTab();
+        window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Запись добавлена');
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);
@@ -615,6 +635,19 @@
       serverTime: masterState.serverTime
     });
 
+    var lineCount = freeWin.text.split('\n').length;
+    var isLongPreview = lineCount > 7;
+    var previewClass = isLongPreview
+      ? (masterState.freeWinExpanded ? 'preview-wrap preview-wrap--expanded' : 'preview-wrap preview-wrap--collapsed')
+      : 'preview-wrap';
+
+    var togglePreviewHtml = isLongPreview
+      ? '<button type="button" class="preview-toggle' + (masterState.freeWinExpanded ? ' preview-toggle--open' : '') + '" id="btn-toggle-preview">' +
+          '<span>' + (masterState.freeWinExpanded ? 'Свернуть текст' : 'Развернуть полностью') + '</span>' +
+          ico('chevron-down', 15) +
+        '</button>'
+      : '';
+
     var serviceSelectHtml = activeServices.length > 0
       ? '<div class="form-group">' +
           '<label class="form-label" for="fw-service">Расчёт под услугу</label>' +
@@ -625,7 +658,7 @@
             }).join('') +
           '</select>' +
         '</div>'
-      : '<p class="form-hint">Добавьте услуги во вкладке «Услуги» — пока расчёт идёт по 60 мин.</p>';
+      : '<p class="form-hint" style="margin-bottom:8px;">Добавьте услуги во вкладке «Услуги» — пока расчёт идёт по 60 мин.</p>';
 
     var stepChipsHtml = [60, 30].map(function (step) {
       var active = masterState.freeWinStepMin === step ? ' chip--active' : '';
@@ -678,7 +711,7 @@
               '</div>' +
               '<div style="display:flex;align-items:center;gap:6px;">' +
                 badge +
-                '<button type="button" class="icon-btn" data-del-exc="' + esc(ex.id) + '" aria-label="Удалить">✕</button>' +
+                '<button type="button" class="icon-btn" data-del-exc="' + esc(ex.id) + '" aria-label="Удалить">' + ico('x', 15) + '</button>' +
               '</div>' +
             '</div>'
           );
@@ -693,14 +726,17 @@
       '<div class="card">' +
         '<div class="card__header">' +
           '<h2 class="card__title">Свободные окна (7 дней)</h2>' +
-          '<span class="badge badge--success">Дней: ' + freeWin.daysWithSlots + '</span>' +
+          '<span class="badge badge--accent">Дней: ' + freeWin.daysWithSlots + '</span>' +
         '</div>' +
         serviceSelectHtml +
         '<div class="chip-row" id="fw-step-chips">' + stepChipsHtml + '</div>' +
-        '<div class="preview-box" id="fw-preview">' + esc(freeWin.text) + '</div>' +
+        '<div class="' + previewClass + '">' +
+          '<div class="preview-box" id="fw-preview">' + esc(freeWin.text) + '</div>' +
+          togglePreviewHtml +
+        '</div>' +
         '<div class="btn-row">' +
-          '<button type="button" class="btn btn--primary" id="btn-copy-windows">Скопировать окна</button>' +
-          '<button type="button" class="btn btn--secondary" id="btn-share-windows">Поделиться</button>' +
+          '<button type="button" class="btn btn--primary" id="btn-copy-windows">' + ico('copy', 16) + '<span>Скопировать</span></button>' +
+          '<button type="button" class="btn btn--secondary" id="btn-share-windows">' + ico('share', 16) + '<span>Поделиться</span></button>' +
         '</div>' +
       '</div>' +
 
@@ -717,7 +753,7 @@
       '<div class="card">' +
         '<div class="card__header">' +
           '<h2 class="card__title">Исключения по датам</h2>' +
-          '<button type="button" class="btn btn--primary btn--sm" id="btn-add-exc">+ Добавить</button>' +
+          '<button type="button" class="btn btn--primary btn--sm" id="btn-add-exc">' + ico('plus', 15) + '<span>Добавить</span></button>' +
         '</div>' +
         excListHtml +
       '</div>';
@@ -735,11 +771,21 @@
       });
     }
 
+    var togglePreview = document.getElementById('btn-toggle-preview');
+    if (togglePreview) {
+      togglePreview.addEventListener('click', function () {
+        window.AppUI.haptic.impact('light');
+        masterState.freeWinExpanded = !masterState.freeWinExpanded;
+        renderScheduleTab();
+      });
+    }
+
     document.getElementById('fw-step-chips').addEventListener('click', function (e) {
       var chip = e.target.closest('[data-fw-step]');
       if (!chip) {
         return;
       }
+      window.AppUI.haptic.impact('light');
       masterState.freeWinStepMin = parseInt(chip.getAttribute('data-fw-step'), 10);
       renderScheduleTab();
     });
@@ -749,15 +795,11 @@
     });
 
     document.getElementById('btn-share-windows').addEventListener('click', function () {
+      window.AppUI.haptic.impact('light');
       var shareUrl = 'https://t.me/share/url?url=' +
         encodeURIComponent(window.buildMasterBookingLink(masterState.master.tg_id)) +
         '&text=' + encodeURIComponent('\n' + freeWin.bodyWithoutLink);
-      var tg = window.Telegram && window.Telegram.WebApp;
-      if (tg && typeof tg.openTelegramLink === 'function') {
-        tg.openTelegramLink(shareUrl);
-      } else {
-        window.AppUI.copyText(freeWindowsText);
-      }
+      window.AppUI.openTelegramUrl(shareUrl);
     });
 
     var weekList = document.getElementById('weekly-list');
@@ -765,6 +807,7 @@
       var target = e.target;
       var workDay = target.getAttribute('data-day-work');
       if (workDay) {
+        window.AppUI.haptic.impact('light');
         var dObj = masterState.weeklyDraft.find(function (d) { return d.day_of_week === Number(workDay); });
         if (dObj) {
           dObj.is_day_off = !target.checked;
@@ -796,6 +839,7 @@
     });
 
     document.getElementById('btn-preset-week').addEventListener('click', function () {
+      window.AppUI.haptic.impact('light');
       masterState.weeklyDraft = [1, 2, 3, 4, 5, 6, 7].map(function (day) {
         return {
           day_of_week: day,
@@ -825,6 +869,7 @@
         masterState.schedules = res.schedules || [];
         masterState.weeklyDraft = window.BookingUtils.buildWeeklyScheduleDraft(masterState.schedules);
         renderScheduleTab();
+        window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Недельный график сохранён');
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);
@@ -845,6 +890,7 @@
           var res = await window.API.masterDeleteDateException(excId);
           masterState.schedules = res.schedules || [];
           renderScheduleTab();
+          window.AppUI.haptic.notification('success');
           window.AppUI.showToast('Исключение удалено');
         } catch (err) {
           btn.disabled = false;
@@ -912,6 +958,7 @@
         masterState.schedules = res.schedules || [];
         window.AppUI.closeModal();
         renderScheduleTab();
+        window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Исключение сохранено');
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);
@@ -946,10 +993,13 @@
           '<span class="badge badge--success">Активна</span>' +
         '</div>' +
         '<p class="card__text">Разместите эту ссылку в шапке профиля, сторис или отправляйте клиентам в мессенджерах.</p>' +
-        '<div class="link-box">' + esc(personalLink) + '</div>' +
+        '<button type="button" class="link-row" id="btn-link-row-copy" title="Скопировать ссылку">' +
+          '<span class="link-row__url">' + esc(personalLink) + '</span>' +
+          '<span class="link-row__icon">' + ico('copy', 16) + '</span>' +
+        '</button>' +
         '<div class="btn-row">' +
-          '<button type="button" class="btn btn--primary" id="btn-copy-master-link">Скопировать</button>' +
-          '<button type="button" class="btn btn--secondary" id="btn-share-master-link">Поделиться</button>' +
+          '<button type="button" class="btn btn--primary" id="btn-copy-master-link">' + ico('copy', 16) + '<span>Скопировать</span></button>' +
+          '<button type="button" class="btn btn--secondary" id="btn-share-master-link">' + ico('share', 16) + '<span>Поделиться</span></button>' +
         '</div>' +
       '</div>' +
 
@@ -979,12 +1029,10 @@
         '</div>' +
         '<button type="submit" class="btn btn--primary" id="btn-save-profile">Сохранить профиль</button>' +
       '</form>' +
-
       renderPlanUsageCard(m);
 
     bindProfileEvents(personalLink);
   }
-
 
   function renderPlanUsageCard(m) {
     var pu = masterState.planUsage || {
@@ -998,7 +1046,7 @@
 
     var proBtnHtml =
       '<div class="btn-stack">' +
-        '<button type="button" class="btn btn--primary" id="btn-connect-pro">Подключить Pro</button>' +
+        '<button type="button" class="btn btn--primary" id="btn-connect-pro">' + ico('sparkles', 16) + '<span>Подключить Pro</span></button>' +
       '</div>';
 
     if (pu.is_pro) {
@@ -1007,7 +1055,7 @@
         '<div class="card">' +
           '<div class="card__header">' +
             '<h2 class="card__title">Тариф и лимит</h2>' +
-            '<span class="badge badge--success">PRO</span>' +
+            '<span class="badge badge--accent">PRO</span>' +
           '</div>' +
           '<p class="card__text">Безлимитные онлайн-записи, автонапоминания за 24ч и 2ч, подпись сервиса скрыта. ' + untilLine + '</p>' +
           '<div class="info-list">' +
@@ -1051,8 +1099,15 @@
     var proBtn = document.getElementById('btn-connect-pro');
     if (proBtn) {
       proBtn.addEventListener('click', function () {
-        var supportUrl = window.buildSupportLink();
-        window.AppUI.openTelegramUrl(supportUrl);
+        window.AppUI.haptic.impact('light');
+        window.AppUI.openTelegramUrl(window.buildSupportLink());
+      });
+    }
+
+    var linkRowBtn = document.getElementById('btn-link-row-copy');
+    if (linkRowBtn) {
+      linkRowBtn.addEventListener('click', function () {
+        window.AppUI.copyText(personalLink);
       });
     }
 
@@ -1061,14 +1116,10 @@
     });
 
     document.getElementById('btn-share-master-link').addEventListener('click', function () {
+      window.AppUI.haptic.impact('light');
       var shareText = 'Записаться ко мне онлайн можно по ссылке:';
       var shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(personalLink) + '&text=' + encodeURIComponent(shareText);
-      var tg = window.Telegram && window.Telegram.WebApp;
-      if (tg && typeof tg.openTelegramLink === 'function') {
-        tg.openTelegramLink(shareUrl);
-      } else {
-        window.AppUI.copyText(shareText + ' ' + personalLink);
-      }
+      window.AppUI.openTelegramUrl(shareUrl);
     });
 
     document.getElementById('specialty-chips').addEventListener('click', function (e) {
@@ -1076,6 +1127,7 @@
       if (!chip) {
         return;
       }
+      window.AppUI.haptic.impact('light');
       document.getElementById('prof-specialty').value = chip.getAttribute('data-specialty');
       var all = document.querySelectorAll('#specialty-chips .chip');
       for (var i = 0; i < all.length; i++) {
@@ -1105,6 +1157,7 @@
         var res = await window.API.masterSaveProfile(payload);
         masterState.master = res.master;
         updateHeader();
+        window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Профиль сохранён');
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);
@@ -1120,14 +1173,19 @@
   function renderServicesTab() {
     var list = masterState.services;
     var activeCount = list.filter(function (s) { return s.is_active; }).length;
+    var hasServices = list.length > 0;
 
-    var listHtml = list.length === 0
+    var headerBtnHtml = hasServices
+      ? '<button type="button" class="btn btn--primary btn--sm" id="btn-add-service">' + ico('plus', 15) + '<span>Добавить</span></button>'
+      : '';
+
+    var listHtml = !hasServices
       ? '<div class="card empty-state">' +
-          '<div class="empty-state__icon">✨</div>' +
+          '<div class="empty-medallion">' + ico('sparkles', 26) + '</div>' +
           '<h2 class="card__title">Пока нет услуг</h2>' +
           '<p class="card__text">Добавьте услуги с ценой и длительностью, чтобы клиенты могли записываться онлайн.</p>' +
           '<div class="btn-stack">' +
-            '<button type="button" class="btn btn--primary" id="btn-empty-add-service">+ Добавить первую услугу</button>' +
+            '<button type="button" class="btn btn--primary" id="btn-empty-add-service">' + ico('plus', 16) + '<span>Добавить услугу</span></button>' +
           '</div>' +
         '</div>'
       : '<div class="service-list">' + list.map(renderServiceCard).join('') + '</div>';
@@ -1135,12 +1193,12 @@
     var container = document.getElementById('master-content');
     container.innerHTML =
       '<div class="card">' +
-        '<div class="card__header">' +
+        '<div class="card__header card__header--tight">' +
           '<div>' +
             '<h2 class="card__title">Мои услуги</h2>' +
-            '<p class="card__text">Активных: ' + activeCount + ' из ' + list.length + '</p>' +
+            '<p class="card__text tabular">Активных: ' + activeCount + ' из ' + list.length + '</p>' +
           '</div>' +
-          '<button type="button" class="btn btn--primary btn--sm" id="btn-add-service">+ Добавить</button>' +
+          headerBtnHtml +
         '</div>' +
       '</div>' +
       listHtml;
@@ -1158,7 +1216,7 @@
         '<div class="service-card__top">' +
           '<div>' +
             '<h3 class="service-card__title">' + esc(srv.title) + '</h3>' +
-            '<div class="service-card__meta">⏱ ' + esc(srv.duration_min) + ' мин</div>' +
+            '<div class="service-card__meta">' + ico('clock', 14) + '<span>' + esc(srv.duration_min) + ' мин</span></div>' +
           '</div>' +
           '<div class="service-card__price">' + esc(formatPrice(srv.price)) + '</div>' +
         '</div>' +
@@ -1206,6 +1264,7 @@
     var checkbox = e.currentTarget;
     var serviceId = checkbox.getAttribute('data-toggle-id');
     var nextActive = checkbox.checked;
+    window.AppUI.haptic.impact('light');
     checkbox.disabled = true;
 
     try {
@@ -1273,6 +1332,7 @@
       if (!chip) {
         return;
       }
+      window.AppUI.haptic.impact('light');
       document.getElementById('srv-duration').value = chip.getAttribute('data-dur');
       var all = document.querySelectorAll('#duration-chips .chip');
       for (var i = 0; i < all.length; i++) {
@@ -1298,6 +1358,7 @@
         masterState.services = res.services || [];
         window.AppUI.closeModal();
         renderServicesTab();
+        window.AppUI.haptic.notification('success');
         window.AppUI.showToast(isEdit ? 'Услуга обновлена' : 'Услуга добавлена');
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);

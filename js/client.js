@@ -1,5 +1,5 @@
 /**
- * BeautyBooking TMA - Client Booking Storefront Module
+ * Okoshko TMA - Client Booking Storefront Module
  * Flow: Service -> Date & Slot -> Contact Info -> Confirmation (+ Viral Badge on Free) + My Bookings.
  */
 (function () {
@@ -27,6 +27,10 @@
 
   function esc(val) {
     return window.AppUI.escapeHtml(val);
+  }
+
+  function ico(name, size) {
+    return window.Icons ? window.Icons.get(name, size || 16) : '';
   }
 
   function loadSavedContact() {
@@ -133,6 +137,7 @@
       if (!btn) {
         return;
       }
+      window.AppUI.haptic.impact('light');
       clientState.activeTab = btn.getAttribute('data-ctab');
       render();
     });
@@ -147,8 +152,12 @@
     }
     return (
       '<div class="card">' +
-        (m.address ? '<div style="font-size:13px;margin-bottom:' + (m.note_for_clients ? '6px' : '0') + ';">📍 <b>Адрес:</b> ' + esc(m.address) + '</div>' : '') +
-        (m.note_for_clients ? '<div class="card__text">📝 ' + esc(m.note_for_clients) + '</div>' : '') +
+        (m.address
+          ? '<div class="meta-line"><span class="meta-line__icon">' + ico('map-pin', 15) + '</span><span class="meta-line__text">' + esc(m.address) + '</span></div>'
+          : '') +
+        (m.note_for_clients
+          ? '<div class="meta-line"><span class="meta-line__icon">' + ico('file-text', 15) + '</span><span>' + esc(m.note_for_clients) + '</span></div>'
+          : '') +
       '</div>'
     );
   }
@@ -185,9 +194,9 @@
     var brand = (window.APP_CONFIG && window.APP_CONFIG.BRAND_NAME) || 'Окошко';
     return (
       '<a href="' + esc(viralUrl) + '" class="viral-card" id="viral-master-link">' +
-        '<div class="viral-card__eyebrow">✨ Онлайн-запись работает на ' + esc(brand) + '</div>' +
+        '<div class="viral-card__eyebrow">' + ico('sparkles', 15) + '<span>Онлайн-запись работает на ' + esc(brand) + '</span></div>' +
         '<div class="viral-card__text">Вы тоже мастер? Принимайте записи в Telegram с автонапоминаниями.</div>' +
-        '<div class="viral-card__cta">Подключить себе бесплатно →</div>' +
+        '<div class="viral-card__cta"><span>Подключить себе бесплатно</span>' + ico('chevron-right', 15) + '</div>' +
       '</a>'
     );
   }
@@ -200,7 +209,7 @@
       return (
         renderMasterNoteCard() +
         '<div class="card empty-state">' +
-          '<div class="empty-state__icon">⏸️</div>' +
+          '<div class="empty-medallion empty-medallion--muted">' + ico('pause', 26) + '</div>' +
           '<h2 class="card__title">Онлайн-запись временно на паузе</h2>' +
           '<p class="card__text">Мастер достиг лимита онлайн-записей на этот месяц. Напишите мастеру напрямую, чтобы подобрать свободное окошко.</p>' +
         '</div>' +
@@ -222,7 +231,7 @@
       return (
         renderMasterNoteCard() +
         '<div class="card empty-state">' +
-          '<div class="empty-state__icon">✨</div>' +
+          '<div class="empty-medallion">' + ico('sparkles', 26) + '</div>' +
           '<h2 class="card__title">Услуги ещё не добавлены</h2>' +
           '<p class="card__text">Мастер пока настраивает свой прайс-лист. Загляните чуть позже.</p>' +
         '</div>'
@@ -234,11 +243,11 @@
         '<button type="button" class="pick-card" data-pick-service="' + esc(srv.id) + '">' +
           '<div>' +
             '<div class="pick-card__title">' + esc(srv.title) + '</div>' +
-            '<div class="pick-card__meta">⏱ ' + esc(srv.duration_min) + ' мин</div>' +
+            '<div class="pick-card__meta">' + ico('clock', 14) + '<span>' + esc(srv.duration_min) + ' мин</span></div>' +
           '</div>' +
           '<div class="pick-card__right">' +
             '<div class="pick-card__price">' + esc(window.BookingUtils.formatPrice(srv.price)) + '</div>' +
-            '<div class="pick-card__arrow">Выбрать →</div>' +
+            '<div class="pick-card__arrow"><span>Выбрать</span>' + ico('chevron-right', 14) + '</div>' +
           '</div>' +
         '</button>'
       );
@@ -312,7 +321,7 @@
         : ('На ближайшие ' + DAYS_AHEAD + ' дней для этой услуги свободного времени нет.');
       slotsBlock =
         '<div class="empty-state">' +
-          '<div class="empty-state__icon">🗓️</div>' +
+          '<div class="empty-medallion">' + ico('calendar-clock', 26) + '</div>' +
           '<h3 class="card__title">Нет свободных окон</h3>' +
           '<p class="card__text">' + esc(noScheduleHint) + '</p>' +
         '</div>';
@@ -333,7 +342,7 @@
         '<div class="card__header">' +
           '<div>' +
             '<h2 class="card__title">' + esc(srv.title) + '</h2>' +
-            '<p class="card__text">' + esc(utils.formatPrice(srv.price)) + ' · ' + esc(srv.duration_min) + ' мин</p>' +
+            '<p class="card__text tabular">' + esc(utils.formatPrice(srv.price)) + ' · ' + esc(srv.duration_min) + ' мин</p>' +
           '</div>' +
           '<button type="button" class="btn btn--secondary btn--sm" id="btn-back-step1">Изменить</button>' +
         '</div>' +
@@ -391,7 +400,7 @@
 
     return (
       '<div class="card" style="text-align:center;">' +
-        '<div class="status-icon status-icon--success">✓</div>' +
+        '<div class="empty-medallion">' + ico('check', 26) + '</div>' +
         '<h2 class="screen-title">Вы записаны!</h2>' +
         '<p class="card__text" style="margin-top:6px;">Подробности отправлены в чат с ботом. Напоминание придёт за 24 часа и за 2 часа до визита.</p>' +
         '<div class="info-list" style="text-align:left;margin-top:14px;">' +
@@ -402,7 +411,9 @@
           '<div class="info-row"><span class="info-row__label">Стоимость</span><span class="info-row__value">' + esc(utils.formatPrice(b.price)) + '</span></div>' +
           (m.address ? '<div class="info-row"><span class="info-row__label">Адрес</span><span class="info-row__value">' + esc(m.address) + '</span></div>' : '') +
         '</div>' +
-        (m.note_for_clients ? '<div class="preview-box" style="text-align:left;margin-top:12px;">📝 ' + esc(m.note_for_clients) + '</div>' : '') +
+        (m.note_for_clients
+          ? '<div class="client-note-box" style="text-align:left;margin-top:12px;">' + ico('file-text', 15) + '<span>' + esc(m.note_for_clients) + '</span></div>'
+          : '') +
         '<div class="btn-row">' +
           '<button type="button" class="btn btn--primary" id="btn-go-my-bookings">Мои записи</button>' +
           '<button type="button" class="btn btn--secondary" id="btn-book-more">Записаться ещё</button>' +
@@ -419,7 +430,7 @@
     if (list.length === 0) {
       return (
         '<div class="card empty-state">' +
-          '<div class="empty-state__icon">📋</div>' +
+          '<div class="empty-medallion">' + ico('calendar-check', 26) + '</div>' +
           '<h2 class="card__title">У вас пока нет записей</h2>' +
           '<p class="card__text">Выберите услугу и удобное время на вкладке «Записаться».</p>' +
           '<div class="btn-stack">' +
@@ -436,7 +447,7 @@
       var isPast = b.date < clientState.serverToday;
       var canCancel = !isCancelled && !isCompleted && !isPast;
 
-      var badgeHtml = '<span class="badge badge--success">Подтверждена</span>';
+      var badgeHtml = '<span class="badge badge--accent">Подтверждена</span>';
       if (isCancelled) {
         badgeHtml = '<span class="badge badge--danger">Отменена</span>';
       } else if (isCompleted) {
@@ -449,14 +460,13 @@
         '<article class="booking-card' + (isCancelled || isPast ? ' booking-card--muted' : '') + '">' +
           '<div class="booking-card__top">' +
             '<div>' +
-              '<h3 class="booking-card__title">' + esc(b.service_title) + '</h3>' +
-              '<div class="booking-card__meta">📅 ' + esc(utils.formatShortDate(b.date)) + ' · 🕒 ' + esc(b.start_time + ' – ' + b.end_time) + '</div>' +
-              '<div class="booking-card__meta">💰 ' + esc(utils.formatPrice(b.price)) + '</div>' +
+              '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(utils.formatPrice(b.price)) + '</h3>' +
+              '<div class="booking-card__meta">' + ico('calendar', 14) + '<span>' + esc(utils.formatShortDate(b.date)) + '</span>' + ico('clock', 14) + '<span>' + esc(b.start_time + ' – ' + b.end_time) + '</span></div>' +
             '</div>' +
             badgeHtml +
           '</div>' +
           (canCancel
-            ? '<button type="button" class="btn btn--danger btn--sm" data-cancel-booking="' + esc(b.id) + '" style="align-self:flex-end;">Отменить запись</button>'
+            ? '<button type="button" class="btn btn--danger btn--sm" data-cancel-booking="' + esc(b.id) + '" style="align-self:flex-end;">' + ico('x', 14) + '<span>Отменить</span></button>'
             : '') +
         '</article>'
       );
@@ -471,11 +481,9 @@
       return;
     }
     viralLink.addEventListener('click', function (e) {
-      var tg = window.Telegram && window.Telegram.WebApp;
-      if (tg && typeof tg.openTelegramLink === 'function') {
-        e.preventDefault();
-        tg.openTelegramLink(window.buildViralMasterLink());
-      }
+      e.preventDefault();
+      window.AppUI.haptic.impact('light');
+      window.AppUI.openTelegramUrl(window.buildViralMasterLink());
     });
   }
 
@@ -494,6 +502,7 @@
           var id = e.currentTarget.getAttribute('data-pick-service');
           var srv = clientState.services.find(function (s) { return s.id === id; });
           if (srv) {
+            window.AppUI.haptic.impact('light');
             clientState.selectedService = srv;
             clientState.selectedDate = '';
             clientState.selectedTime = '';
@@ -509,6 +518,7 @@
       var back1 = document.getElementById('btn-back-step1');
       if (back1) {
         back1.addEventListener('click', function () {
+          window.AppUI.haptic.impact('light');
           clientState.step = 1;
           render();
         });
@@ -520,6 +530,7 @@
           if (e.currentTarget.disabled) {
             return;
           }
+          window.AppUI.haptic.impact('light');
           clientState.selectedDate = e.currentTarget.getAttribute('data-pick-date');
           clientState.selectedTime = '';
           render();
@@ -529,6 +540,7 @@
       var slotBtns = container.querySelectorAll('[data-pick-slot]');
       for (var s = 0; s < slotBtns.length; s++) {
         slotBtns[s].addEventListener('click', function (e) {
+          window.AppUI.haptic.impact('light');
           clientState.selectedTime = e.currentTarget.getAttribute('data-pick-slot');
           clientState.step = 3;
           render();
@@ -539,6 +551,7 @@
 
     if (clientState.step === 3) {
       document.getElementById('btn-back-step2').addEventListener('click', function () {
+        window.AppUI.haptic.impact('light');
         clientState.step = 2;
         render();
       });
@@ -549,10 +562,12 @@
 
     if (clientState.step === 4) {
       document.getElementById('btn-go-my-bookings').addEventListener('click', function () {
+        window.AppUI.haptic.impact('light');
         clientState.activeTab = 'my';
         render();
       });
       document.getElementById('btn-book-more').addEventListener('click', function () {
+        window.AppUI.haptic.impact('light');
         clientState.step = 1;
         clientState.selectedService = null;
         clientState.selectedDate = '';
@@ -599,6 +614,7 @@
       clientState.lastBooking = res.booking;
       clientState.step = 4;
       render();
+      window.AppUI.haptic.notification('success');
       window.AppUI.showToast('Запись подтверждена!');
     } catch (err) {
       var msg = err.message || 'Не удалось создать запись';
@@ -630,6 +646,7 @@
     var emptyBtn = document.getElementById('btn-empty-go-book');
     if (emptyBtn) {
       emptyBtn.addEventListener('click', function () {
+        window.AppUI.haptic.impact('light');
         clientState.activeTab = 'book';
         clientState.step = 1;
         render();
@@ -672,6 +689,7 @@
         clientState.bookingLimitReached = Boolean(res.booking_limit_reached);
         window.AppUI.closeModal();
         render();
+        window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Запись отменена');
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);
