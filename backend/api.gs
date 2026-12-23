@@ -1,12 +1,15 @@
 /**
- * BeautyBooking TMA - HTTP Entrypoints, Security & API Router
+ * BeautyBooking TMA (Окошко) - HTTP Entrypoints, Security & API Router
+ * Release v1.1.1:
+ *  - Constant-time WEBHOOK_SECRET verification on incoming Telegram webhooks
+ *  - SemVer 1.1.1
  */
 
 function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.5.1-mvp',
+    version: '1.1.1',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -21,8 +24,20 @@ function doPost(e) {
 
     var payload = JSON.parse(rawBody);
 
-    // Telegram Webhook detection (returns HtmlService to avoid 302 redirect retries)
+    // Telegram Webhook detection (verifies WEBHOOK_SECRET & returns HtmlService to avoid 302 retries)
     if (typeof payload.update_id !== 'undefined') {
+      var expectedSecret = String(getConfigProp('WEBHOOK_SECRET', '') || '').trim();
+      var providedSecret = e && e.parameter && e.parameter.secret ? String(e.parameter.secret).trim() : '';
+
+      if (!expectedSecret || !providedSecret || !constantTimeEquals(providedSecret, expectedSecret)) {
+        logEvent('WARN', 'api.doPost', 'Rejected unauthorized Telegram webhook request', {
+          update_id: payload.update_id,
+          has_expected_secret: Boolean(expectedSecret),
+          has_provided_secret: Boolean(providedSecret)
+        });
+        return jsonResponse({ ok: false, error: 'Unauthorized webhook' });
+      }
+
       handleTelegramUpdate(payload);
       return HtmlService.createHtmlOutput('OK');
     }
@@ -40,7 +55,7 @@ function doPost(e) {
 
 function routeApiAction(action, initData, data) {
   if (action === 'ping') {
-    return { ok: true, pong: true, timestamp: nowIso() };
+    return { ok: true, pong: true, version: '1.1.1', timestamp: nowIso() };
   }
 
   var auth = verifyTelegramInitData(initData);

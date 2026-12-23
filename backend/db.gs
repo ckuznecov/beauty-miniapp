@@ -1,6 +1,11 @@
 /**
- * BeautyBooking TMA - Database & Core Utilities (Google Sheets)
- * Sheet schema strictly follows GEMINI.md specification.
+ * BeautyBooking TMA (Окошко) - Database & Core Utilities (Google Sheets)
+ * Release v1.1.1:
+ *  - Dynamic header -> colIndex mapping with schema validation
+ *  - Formula injection protection (sanitizeForSheet) & safe phone normalization
+ *  - Range-based writes with explicit '@' formatting (fixes 1000th-row bug)
+ *  - SpreadsheetApp.flush() inside withScriptLock() before releasing lock
+ *  - Spreadsheet timezone sync & getDisplayValues() to eliminate 1899 LMT / -1 day bugs
  */
 
 var APP_CONFIG = {
@@ -87,6 +92,9 @@ var TEXT_FORMAT_COLUMNS = [
   'timestamp'
 ];
 
+var _HEADER_MAP_CACHE = {};
+var _SPREADSHEET_TZ_CACHE = '';
+
 function getConfigProp(key, fallback) {
   var value = PropertiesService.getScriptProperties().getProperty(key);
   if (value !== null && value !== '') {
@@ -105,6 +113,27 @@ function getSpreadsheet() {
     return SpreadsheetApp.openById(ssId);
   }
   throw new Error('Spreadsheet not found. Bind script to Google Sheet or set SPREADSHEET_ID.');
+}
+
+function getSpreadsheetTimeZone() {
+  if (_SPREADSHEET_TZ_CACHE) {
+    return _SPREADSHEET_TZ_CACHE;
+  }
+  try {
+    var tz = getSpreadsheet().getSpreadsheetTimeZone();
+    _SPREADSHEET_TZ_CACHE = tz || APP_CONFIG.TIMEZONE;
+  } catch (err) {
+    _SPREADSHEET_TZ_CACHE = APP_CONFIG.TIMEZONE;
+  }
+  return _SPREADSHEET_TZ_CACHE;
+}
+
+function clearHeaderMapCache(sheetName) {
+  if (sheetName) {
+    delete _HEADER_MAP_CACHE[sheetName];
+  } else {
+    _HEADER_MAP_CACHE = {};
+  }
 }
 
 function nowIso() {
@@ -131,6 +160,59 @@ function isNumericIdStr(val) {
   return /^\d+$/.test(String(val || '').trim());
 }
 
+/**
+ * Prevents Google Sheets & CSV formula injection by prefixing strings starting
+ * with =, +, -, @, \t or \r with a leading single quote.
+ */
+function sanitizeForSheet(val) {
+  if (typeof val !== 'string' || val === '') {
+    return val;
+  }
+  if (/^[=+\-@\t\r]/.test(val)) {
+    return "'" + val;
+  }
+  return val;
+}
+
+/**
+ * Removes a single safety apostrophe if Google Sheets stored it literally in a plain-text cell.
+ */
+function unsanitizeFromSheet(val) {
+  if (val === null || typeof val === 'undefined') {
+    return '';
+  }
+  var str = String(val);
+  if (/^'[=+\-@\t\r]/.test(str)) {
+    return str.slice(1);
+  }
+  return str;
+}
+
+/**
+ * Normalizes client phone into a clean single-token string without spaces or brackets,
+ * e.g. "+79991234567".
+ */
+function normalizePhoneForStorage(raw) {
+  var str = unsanitizeFromSheet(raw).trim();
+  if (!str) {
+    return '';
+  }
+  var digits = str.replace(/\D/g, '');
+  if (!digits) {
+    return '';
+  }
+  if (digits.length === 11 && (digits.charAt(0) === '7' || digits.charAt(0) === '8')) {
+    return '+7' + digits.slice(1);
+  }
+  if (digits.length === 10) {
+    return '+7' + digits;
+  }
+  if (str.charAt(0) === '+' || digits.length >= 11) {
+    return '+' + digits;
+  }
+  return digits;
+}
+
 function toBool(val, defaultVal) {
   if (val === true || val === 1) {
     return true;
@@ -139,7 +221,7 @@ function toBool(val, defaultVal) {
     return false;
   }
   if (typeof val === 'string') {
-    var lower = val.trim().toLowerCase();
+    var lower = unsanitizeFromSheet(val).trim().toLowerCase();
     if (lower === 'true' || lower === '1' || lower === 'yes') {
       return true;
     }
@@ -151,64 +233,101 @@ function toBool(val, defaultVal) {
 }
 
 function normalizeDateCell(val) {
-  if (!val) {
+  if (val === null || typeof val === 'undefined' || val === '') {
     return '';
   }
   if (val instanceof Date) {
-    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
+    return Utilities.formatDate(val, getSpreadsheetTimeZone(), 'yyyy-MM-dd');
   }
-  return String(val).trim();
-}
-
-function normalizeTimestampCell(val) {
-  if (!val) {
+  var str = unsanitizeFromSheet(val).trim();
+  if (!str) {
     return '';
   }
-  if (val instanceof Date) {
-    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  var isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+  if (isoMatch) {
+    return isoMatch[1] + '-' + isoMatch[2] + '-' + isoMatch[3];
   }
-  var str = String(val).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str;
+  var ruMatch = /^(\d{1,2})\.(\d{1,2})\.(\d{4})/.exec(str);
+  if (ruMatch) {
+    return ruMatch[3] + '-' + ('0' + ruMatch[2]).slice(-2) + '-' + ('0' + ruMatch[1]).slice(-2);
   }
   var parsed = new Date(str);
   if (!isNaN(parsed.getTime())) {
-    return Utilities.formatDate(parsed, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+    return Utilities.formatDate(parsed, getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  }
+  return str;
+}
+
+function normalizeTimestampCell(val) {
+  if (val === null || typeof val === 'undefined' || val === '') {
+    return '';
+  }
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+  }
+  var str = unsanitizeFromSheet(val).trim();
+  if (!str) {
+    return '';
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+    return str;
+  }
+  var ruMatch = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(str);
+  if (ruMatch) {
+    var datePart = ruMatch[3] + '-' + ('0' + ruMatch[2]).slice(-2) + '-' + ('0' + ruMatch[1]).slice(-2);
+    if (ruMatch[4] && ruMatch[5]) {
+      return datePart + ' ' + ('0' + ruMatch[4]).slice(-2) + ':' + ruMatch[5] + ':' + (ruMatch[6] || '00');
+    }
+    return datePart;
+  }
+  var parsed = new Date(str);
+  if (!isNaN(parsed.getTime())) {
+    return Utilities.formatDate(parsed, getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm:ss');
   }
   return str;
 }
 
 /**
- * Extracts YYYY-MM from Date object, ISO string, or JS Date.toString() value.
+ * Extracts YYYY-MM from Date object, ISO/RU display string, or JS Date.toString().
  */
 function extractYearMonth(val) {
-  if (!val) {
+  if (val === null || typeof val === 'undefined' || val === '') {
     return '';
   }
   if (val instanceof Date) {
-    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM');
+    return Utilities.formatDate(val, getSpreadsheetTimeZone(), 'yyyy-MM');
   }
-  var str = String(val).trim();
-  var isoMatch = /^(\d{4}-\d{2})/.exec(str);
+  var str = unsanitizeFromSheet(val).trim();
+  if (!str) {
+    return '';
+  }
+  var isoMatch = /^(\d{4})-(\d{2})/.exec(str);
   if (isoMatch) {
-    return isoMatch[1];
+    return isoMatch[1] + '-' + isoMatch[2];
+  }
+  var ruMatch = /^(\d{1,2})\.(\d{1,2})\.(\d{4})/.exec(str);
+  if (ruMatch) {
+    return ruMatch[3] + '-' + ('0' + ruMatch[2]).slice(-2);
   }
   var parsed = new Date(str);
   if (!isNaN(parsed.getTime())) {
-    return Utilities.formatDate(parsed, APP_CONFIG.TIMEZONE, 'yyyy-MM');
+    return Utilities.formatDate(parsed, getSpreadsheetTimeZone(), 'yyyy-MM');
   }
   return '';
 }
 
 function normalizeTimeCell(val) {
-  if (!val) {
+  if (val === null || typeof val === 'undefined' || val === '') {
     return '';
   }
   if (val instanceof Date) {
-    return Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'HH:mm');
+    return Utilities.formatDate(val, getSpreadsheetTimeZone(), 'HH:mm');
   }
-  var str = String(val).trim();
-  var m = /^(\d{1,2}):(\d{2})/.exec(str);
+  var str = unsanitizeFromSheet(val).trim();
+  if (!str) {
+    return '';
+  }
+  var m = /(\d{1,2}):(\d{2})/.exec(str);
   if (m) {
     return ('0' + m[1]).slice(-2) + ':' + m[2];
   }
@@ -253,8 +372,14 @@ function getIsoDayOfWeekServer(dateStr) {
   return day === 0 ? 7 : day;
 }
 
+/* ============================ SHEET ENGINE ============================ */
+
 function initDatabase() {
   var ss = getSpreadsheet();
+  ss.setSpreadsheetTimeZone(APP_CONFIG.TIMEZONE);
+  _SPREADSHEET_TZ_CACHE = APP_CONFIG.TIMEZONE;
+  clearHeaderMapCache();
+
   var sheetNames = Object.keys(DB_SCHEMA);
   var created = [];
   var verified = [];
@@ -273,7 +398,14 @@ function initDatabase() {
   }
 
   removeEmptyDefaultSheet(ss);
-  var summary = { created: created, verified: verified, timezone: APP_CONFIG.TIMEZONE };
+  clearHeaderMapCache();
+  SpreadsheetApp.flush();
+
+  var summary = {
+    created: created,
+    verified: verified,
+    timezone: ss.getSpreadsheetTimeZone()
+  };
   logEvent('INFO', 'db.initDatabase', 'Database initialized successfully', summary);
   Logger.log('initDatabase result: ' + JSON.stringify(summary));
   return summary;
@@ -283,13 +415,16 @@ function setupSheetHeaders(sheet, headers) {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   }
-  var headerRange = sheet.getRange(1, 1, 1, headers.length);
+  var lastCol = Math.max(sheet.getLastColumn(), headers.length);
+  var headerRow = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var headerRange = sheet.getRange(1, 1, 1, lastCol);
   headerRange.setFontWeight('bold');
   headerRange.setBackground('#e8eef5');
   sheet.setFrozenRows(1);
 
-  for (var col = 0; col < headers.length; col++) {
-    if (TEXT_FORMAT_COLUMNS.indexOf(headers[col]) !== -1) {
+  for (var col = 0; col < headerRow.length; col++) {
+    var colName = String(headerRow[col] || '').trim();
+    if (TEXT_FORMAT_COLUMNS.indexOf(colName) !== -1) {
       sheet.getRange(2, col + 1, Math.max(sheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
     }
   }
@@ -314,53 +449,199 @@ function getSheet(sheetName) {
     }
     sheet = ss.insertSheet(sheetName);
     setupSheetHeaders(sheet, DB_SCHEMA[sheetName]);
+    clearHeaderMapCache(sheetName);
   }
   return sheet;
 }
 
+/**
+ * Builds and caches header -> 0-based colIndex map from row 1 of a sheet.
+ * Throws an explicit error if any required DB_SCHEMA column is missing.
+ */
+function getSheetHeaderMap(sheetName, sheetObj) {
+  if (_HEADER_MAP_CACHE[sheetName]) {
+    return _HEADER_MAP_CACHE[sheetName];
+  }
+  var requiredHeaders = DB_SCHEMA[sheetName];
+  if (!requiredHeaders) {
+    throw new Error('Unknown schema for sheet: ' + sheetName);
+  }
+
+  var sheet = sheetObj || getSheet(sheetName);
+  if (sheet.getLastRow() === 0) {
+    setupSheetHeaders(sheet, requiredHeaders);
+  }
+
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < 1) {
+    throw new Error('Sheet "' + sheetName + '" has no header row.');
+  }
+
+  var rawHeaders = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var headers = [];
+  var map = {};
+
+  for (var c = 0; c < rawHeaders.length; c++) {
+    var name = String(rawHeaders[c] || '').trim();
+    headers.push(name);
+    if (name && typeof map[name] === 'undefined') {
+      map[name] = c;
+    }
+  }
+
+  var missing = [];
+  for (var i = 0; i < requiredHeaders.length; i++) {
+    if (typeof map[requiredHeaders[i]] === 'undefined') {
+      missing.push(requiredHeaders[i]);
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error('Sheet "' + sheetName + '" is missing required column(s): ' + missing.join(', '));
+  }
+
+  var textColIndices = [];
+  for (var colIdx = 0; colIdx < headers.length; colIdx++) {
+    if (TEXT_FORMAT_COLUMNS.indexOf(headers[colIdx]) !== -1) {
+      textColIndices.push(colIdx);
+    }
+  }
+
+  var textColSpans = [];
+  for (var k = 0; k < textColIndices.length; k++) {
+    var idx = textColIndices[k];
+    if (textColSpans.length > 0) {
+      var prev = textColSpans[textColSpans.length - 1];
+      if (prev.startCol + prev.count === idx + 1) {
+        prev.count++;
+        continue;
+      }
+    }
+    textColSpans.push({ startCol: idx + 1, count: 1 });
+  }
+
+  var meta = {
+    headers: headers,
+    map: map,
+    colCount: headers.length,
+    textColSpans: textColSpans
+  };
+  _HEADER_MAP_CACHE[sheetName] = meta;
+  return meta;
+}
+
+function ensureRowCapacity(sheet, targetRow) {
+  var maxRows = sheet.getMaxRows();
+  if (targetRow > maxRows) {
+    sheet.insertRowsAfter(maxRows, Math.max(targetRow - maxRows, 100));
+  }
+}
+
+function applyRowTextFormats(sheet, rowIndex, meta) {
+  var spans = meta.textColSpans || [];
+  for (var i = 0; i < spans.length; i++) {
+    sheet.getRange(rowIndex, spans[i].startCol, 1, spans[i].count).setNumberFormat('@');
+  }
+}
+
+/**
+ * Reads all rows from a sheet mapped dynamically by header name.
+ * Uses getDisplayValues() for TEXT_FORMAT_COLUMNS to avoid 1899 LMT & date shift bugs.
+ */
 function readSheetObjects(sheetName) {
   var sheet = getSheet(sheetName);
+  var meta = getSheetHeaderMap(sheetName, sheet);
   var lastRow = sheet.getLastRow();
-  var headers = DB_SCHEMA[sheetName];
   if (lastRow < 2) {
     return [];
   }
-  var values = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+
+  var range = sheet.getRange(2, 1, lastRow - 1, meta.colCount);
+  var values = range.getValues();
+  var displayValues = range.getDisplayValues();
+  var headers = meta.headers;
   var rows = [];
 
   for (var r = 0; r < values.length; r++) {
     var obj = { _row: r + 2 };
     for (var c = 0; c < headers.length; c++) {
-      obj[headers[c]] = values[r][c];
+      var colName = headers[c];
+      if (!colName) {
+        continue;
+      }
+      if (TEXT_FORMAT_COLUMNS.indexOf(colName) !== -1) {
+        obj[colName] = unsanitizeFromSheet(displayValues[r][c]);
+      } else {
+        var cellVal = values[r][c];
+        obj[colName] = typeof cellVal === 'string' ? unsanitizeFromSheet(cellVal) : cellVal;
+      }
     }
     rows.push(obj);
   }
   return rows;
 }
 
-function objectToRow(sheetName, dataObj) {
-  var headers = DB_SCHEMA[sheetName];
+/**
+ * Builds a row array aligned with the actual sheet header positions and sanitized
+ * against formula injection. Preserves extra non-schema columns on update.
+ */
+function objectToRow(sheetName, dataObj, existingRowValues, headerMeta) {
+  var meta = headerMeta || getSheetHeaderMap(sheetName);
+  var schemaHeaders = DB_SCHEMA[sheetName];
   var row = [];
-  for (var i = 0; i < headers.length; i++) {
-    var key = headers[i];
-    var val = typeof dataObj[key] !== 'undefined' && dataObj[key] !== null ? dataObj[key] : '';
-    row.push(val);
+
+  for (var c = 0; c < meta.colCount; c++) {
+    if (existingRowValues && typeof existingRowValues[c] !== 'undefined') {
+      row.push(existingRowValues[c]);
+    } else {
+      row.push('');
+    }
   }
+
+  for (var i = 0; i < schemaHeaders.length; i++) {
+    var key = schemaHeaders[i];
+    var colIdx = meta.map[key];
+    var val = typeof dataObj[key] !== 'undefined' && dataObj[key] !== null ? dataObj[key] : '';
+    if (typeof val === 'string') {
+      val = sanitizeForSheet(val);
+    }
+    row[colIdx] = val;
+  }
+
   return row;
 }
 
+/**
+ * Appends a single row via getRange() + setNumberFormat('@') + setValues()
+ * instead of appendRow(), preventing formatting loss past row 1000.
+ */
 function appendRowObject(sheetName, dataObj) {
   var sheet = getSheet(sheetName);
-  var row = objectToRow(sheetName, dataObj);
-  sheet.appendRow(row);
+  var meta = getSheetHeaderMap(sheetName, sheet);
+  var nextRow = Math.max(sheet.getLastRow() + 1, 2);
+  ensureRowCapacity(sheet, nextRow);
+
+  var row = objectToRow(sheetName, dataObj, null, meta);
+  applyRowTextFormats(sheet, nextRow, meta);
+  sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
   return row;
 }
 
+/**
+ * Updates an existing row (1-based index >= 2) using dynamic header positions
+ * with explicit '@' formatting on text columns.
+ */
 function updateRowObject(sheetName, rowIndex, dataObj) {
   var sheet = getSheet(sheetName);
-  var headers = DB_SCHEMA[sheetName];
-  var row = objectToRow(sheetName, dataObj);
-  sheet.getRange(rowIndex, 1, 1, headers.length).setValues([row]);
+  var meta = getSheetHeaderMap(sheetName, sheet);
+  var existingRow = null;
+
+  if (meta.colCount > DB_SCHEMA[sheetName].length) {
+    existingRow = sheet.getRange(rowIndex, 1, 1, meta.colCount).getValues()[0];
+  }
+
+  var row = objectToRow(sheetName, dataObj, existingRow, meta);
+  applyRowTextFormats(sheet, rowIndex, meta);
+  sheet.getRange(rowIndex, 1, 1, row.length).setValues([row]);
   return row;
 }
 
@@ -368,7 +649,7 @@ function updateRowObject(sheetName, rowIndex, dataObj) {
 
 function serializeMaster(row) {
   return {
-    tg_id: String(row.tg_id || ''),
+    tg_id: String(row.tg_id || '').trim(),
     name: String(row.name || ''),
     specialty: String(row.specialty || ''),
     address: String(row.address || ''),
@@ -395,9 +676,6 @@ function isMasterProActive(master) {
   return true;
 }
 
-/**
- * Counts non-cancelled online client bookings created in the current calendar month.
- */
 function countMonthlyOnlineBookings(masterId, monthStr, preloadedRows) {
   var targetMaster = String(masterId);
   var targetMonth = monthStr || currentMonthStr();
@@ -519,7 +797,7 @@ function upsertMasterProfile(tgUser, profileData) {
 function serializeService(row) {
   return {
     id: String(row.id || ''),
-    master_id: String(row.master_id || ''),
+    master_id: String(row.master_id || '').trim(),
     title: String(row.title || ''),
     price: Number(row.price) || 0,
     duration_min: Number(row.duration_min) || 60,
@@ -630,7 +908,7 @@ function serializeSchedule(row) {
   var dayVal = row.day_of_week !== '' && row.day_of_week !== null ? Number(row.day_of_week) : '';
   return {
     id: String(row.id || ''),
-    master_id: String(row.master_id || ''),
+    master_id: String(row.master_id || '').trim(),
     day_of_week: isNaN(dayVal) ? '' : dayVal,
     specific_date: normalizeDateCell(row.specific_date),
     start_time: normalizeTimeCell(row.start_time),
@@ -836,14 +1114,14 @@ function serializeBookingSlot(row) {
 function serializeBooking(row) {
   return {
     id: String(row.id || ''),
-    master_id: String(row.master_id || ''),
+    master_id: String(row.master_id || '').trim(),
     service_id: String(row.service_id || ''),
     service_title: String(row.service_title || ''),
     price: Number(row.price) || 0,
-    client_tg_id: String(row.client_tg_id || ''),
+    client_tg_id: String(row.client_tg_id || '').trim(),
     client_username: String(row.client_username || ''),
     client_name: String(row.client_name || ''),
-    client_phone: String(row.client_phone || ''),
+    client_phone: normalizePhoneForStorage(row.client_phone),
     date: normalizeDateCell(row.date),
     start_time: normalizeTimeCell(row.start_time),
     end_time: normalizeTimeCell(row.end_time),
@@ -942,7 +1220,7 @@ function createClientBooking(tgUser, payload) {
   var dateStr = normalizeDateCell(payload && payload.date);
   var startTime = normalizeTimeCell(payload && payload.start_time);
   var clientName = String((payload && payload.client_name) || '').trim().slice(0, 80);
-  var clientPhone = String((payload && payload.client_phone) || '').trim().slice(0, 32);
+  var rawPhone = String((payload && payload.client_phone) || '').trim().slice(0, 32);
 
   if (!masterId || !serviceId) {
     throw new Error('Не выбраны мастер или услуга');
@@ -953,9 +1231,10 @@ function createClientBooking(tgUser, payload) {
   if (!clientName) {
     throw new Error('Укажите ваше имя');
   }
-  if (clientPhone.replace(/\D/g, '').length < 10) {
+  if (rawPhone.replace(/\D/g, '').length < 10) {
     throw new Error('Укажите корректный номер телефона');
   }
+  var clientPhone = normalizePhoneForStorage(rawPhone);
 
   return withScriptLock(function () {
     var masterRow = findMasterByTgId(masterId);
@@ -1157,7 +1436,8 @@ function createManualMasterBooking(masterId, payload) {
   var dateStr = normalizeDateCell(payload && payload.date);
   var startTime = normalizeTimeCell(payload && payload.start_time);
   var clientName = String((payload && payload.client_name) || '').trim().slice(0, 80);
-  var clientPhone = String((payload && payload.client_phone) || '').trim().slice(0, 32);
+  var rawPhone = String((payload && payload.client_phone) || '').trim().slice(0, 32);
+  var clientPhone = normalizePhoneForStorage(rawPhone);
   var serviceId = String((payload && payload.service_id) || '').trim();
   var customTitle = String((payload && payload.service_title) || '').trim().slice(0, 100);
   var price = Number(payload && payload.price);
@@ -1243,9 +1523,6 @@ function createManualMasterBooking(masterId, payload) {
 
 /* ============================ REMINDERS DB ============================ */
 
-/**
- * Finds confirmed Telegram bookings due for 24h or 2h reminder.
- */
 function findDueBookingReminders() {
   var nowMs = Date.now();
   var todayStr = todayDateStr();
@@ -1297,9 +1574,6 @@ function findDueBookingReminders() {
   return due;
 }
 
-/**
- * Persists reminded_24h / reminded_2h flag inside ScriptLock.
- */
 function markBookingReminderSent(bookingId, reminderType) {
   var targetId = String(bookingId || '').trim();
   return withScriptLock(function () {
@@ -1335,7 +1609,7 @@ function getClientNotesMap(masterId) {
       if (key && text) {
         map[key] = {
           note: text,
-          updated_at: String(rows[i].updated_at || '')
+          updated_at: normalizeTimestampCell(rows[i].updated_at)
         };
       }
     }
@@ -1390,6 +1664,10 @@ function saveMasterClientNote(masterId, clientKey, noteText) {
 
 /* ============================ LOCK & LOGS ============================ */
 
+/**
+ * Executes callback under ScriptLock and guarantees SpreadsheetApp.flush()
+ * strictly before releasing the lock to prevent double-booking race conditions.
+ */
 function withScriptLock(callback, timeoutMs) {
   var lock = LockService.getScriptLock();
   var waitMs = timeoutMs || 15000;
@@ -1398,7 +1676,9 @@ function withScriptLock(callback, timeoutMs) {
     throw new Error('Сервер занят, повторите попытку через пару секунд.');
   }
   try {
-    return callback();
+    var result = callback();
+    SpreadsheetApp.flush();
+    return result;
   } finally {
     lock.releaseLock();
   }
@@ -1413,8 +1693,13 @@ function logEvent(level, source, message, payload) {
         serialized = serialized.slice(0, 2000) + '...(truncated)';
       }
     }
-    var sheet = getSheet('logs');
-    sheet.appendRow([nowIso(), level || 'INFO', source || 'app', String(message || ''), serialized]);
+    appendRowObject('logs', {
+      timestamp: nowIso(),
+      level: sanitizeForSheet(String(level || 'INFO')),
+      source: sanitizeForSheet(String(source || 'app')),
+      message: sanitizeForSheet(String(message || '')),
+      payload: sanitizeForSheet(serialized)
+    });
   } catch (err) {
     Logger.log('logEvent failed: ' + err.message);
   }
