@@ -1,6 +1,10 @@
 /**
  * BeautyBooking TMA (Окошко) - Database & Core Utilities (Google Sheets)
- * Release v1.1.3:
+ * Release v1.2.0:
+ *  - Multi-timezone support across all 11 Russian IANA timezones (masters.timezone)
+ *  - Safe schema migration in initDatabase()/setupSheetHeaders() without data loss
+ *  - Master timezone propagated into slots, Free limit month, conflicts & 24h/2h reminders
+ * Previous v1.1.3:
  *  - Single bookings sheet read per request via preloadedRows + 30-day master history window
  *  - Batch matrix updates in saveMasterWeeklySchedule() + schedule conflict warnings
  *  - Anti-spam & strict booking validation: 30-day horizon, max 3 active client bookings,
@@ -27,6 +31,34 @@ var APP_CONFIG = {
   IDEMPOTENCY_TTL_SEC: 600
 };
 
+var ALLOWED_TIMEZONES = [
+  'Europe/Kaliningrad',
+  'Europe/Moscow',
+  'Europe/Samara',
+  'Asia/Yekaterinburg',
+  'Asia/Omsk',
+  'Asia/Krasnoyarsk',
+  'Asia/Irkutsk',
+  'Asia/Yakutsk',
+  'Asia/Vladivostok',
+  'Asia/Magadan',
+  'Asia/Kamchatka'
+];
+
+var TIMEZONE_UTC_LABELS = {
+  'Europe/Kaliningrad': 'UTC+2',
+  'Europe/Moscow': 'UTC+3',
+  'Europe/Samara': 'UTC+4',
+  'Asia/Yekaterinburg': 'UTC+5',
+  'Asia/Omsk': 'UTC+6',
+  'Asia/Krasnoyarsk': 'UTC+7',
+  'Asia/Irkutsk': 'UTC+8',
+  'Asia/Yakutsk': 'UTC+9',
+  'Asia/Vladivostok': 'UTC+10',
+  'Asia/Magadan': 'UTC+11',
+  'Asia/Kamchatka': 'UTC+12'
+};
+
 var DB_SCHEMA = {
   masters: [
     'tg_id',
@@ -37,7 +69,8 @@ var DB_SCHEMA = {
     'buffer_min',
     'plan',
     'plan_until',
-    'created_at'
+    'created_at',
+    'timezone'
   ],
   services: [
     'id',
@@ -101,7 +134,8 @@ var TEXT_FORMAT_COLUMNS = [
   'plan_until',
   'created_at',
   'updated_at',
-  'timestamp'
+  'timestamp',
+  'timezone'
 ];
 
 var _HEADER_MAP_CACHE = {};
@@ -158,20 +192,33 @@ function clearHeaderMapCache(sheetName) {
   }
 }
 
-function nowIso() {
-  return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+function isAllowedTimezone(tz) {
+  return ALLOWED_TIMEZONES.indexOf(String(tz || '').trim()) !== -1;
 }
 
-function todayDateStr() {
-  return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
+function normalizeTimezone(tz) {
+  var clean = String(tz || '').trim();
+  return isAllowedTimezone(clean) ? clean : APP_CONFIG.TIMEZONE;
 }
 
-function currentMonthStr() {
-  return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM');
+function getTimezoneUtcLabel(tz) {
+  return TIMEZONE_UTC_LABELS[normalizeTimezone(tz)] || 'UTC+3';
 }
 
-function nowTimeStr() {
-  return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'HH:mm');
+function nowIso(tz) {
+  return Utilities.formatDate(new Date(), normalizeTimezone(tz), 'yyyy-MM-dd HH:mm:ss');
+}
+
+function todayDateStr(tz) {
+  return Utilities.formatDate(new Date(), normalizeTimezone(tz), 'yyyy-MM-dd');
+}
+
+function currentMonthStr(tz) {
+  return Utilities.formatDate(new Date(), normalizeTimezone(tz), 'yyyy-MM');
+}
+
+function nowTimeStr(tz) {
+  return Utilities.formatDate(new Date(), normalizeTimezone(tz), 'HH:mm');
 }
 
 function addDaysToDateStr(dateStr, daysOffset) {
@@ -444,12 +491,12 @@ function minutesToTimeStr(totalMin) {
   return ('0' + h).slice(-2) + ':' + ('0' + m).slice(-2);
 }
 
-function parseProjectDateTimeMs(dateStr, timeStr) {
+function parseProjectDateTimeMs(dateStr, timeStr, tz) {
   if (!isValidDateStr(dateStr) || !isValidTimeStr(timeStr)) {
     return NaN;
   }
   try {
-    var dt = Utilities.parseDate(dateStr + ' ' + timeStr, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm');
+    var dt = Utilities.parseDate(dateStr + ' ' + timeStr, normalizeTimezone(tz), 'yyyy-MM-dd HH:mm');
     return dt.getTime();
   } catch (err) {
     return NaN;
@@ -474,6 +521,7 @@ function initDatabase() {
   var sheetNames = Object.keys(DB_SCHEMA);
   var created = [];
   var verified = [];
+  var migratedColumns = {};
 
   for (var i = 0; i < sheetNames.length; i++) {
     var name = sheetNames[i];
@@ -485,7 +533,10 @@ function initDatabase() {
     } else {
       verified.push(name);
     }
-    setupSheetHeaders(sheet, headers);
+    var added = setupSheetHeaders(sheet, headers);
+    if (added.length > 0) {
+      migratedColumns[name] = added;
+    }
   }
 
   removeEmptyDefaultSheet(ss);
@@ -495,6 +546,7 @@ function initDatabase() {
   var summary = {
     created: created,
     verified: verified,
+    migratedColumns: migratedColumns,
     timezone: ss.getSpreadsheetTimeZone()
   };
   logEvent('INFO', 'db.initDatabase', 'Database initialized successfully', summary);
@@ -502,10 +554,39 @@ function initDatabase() {
   return summary;
 }
 
+/**
+ * Ensures header row exists and safely appends any missing schema columns to the right
+ * without shifting or overwriting existing data. Returns array of newly added column names.
+ */
 function setupSheetHeaders(sheet, headers) {
+  var addedColumns = [];
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  } else {
+    var curLastCol = Math.max(sheet.getLastColumn(), 1);
+    var curHeaders = sheet.getRange(1, 1, 1, curLastCol).getDisplayValues()[0];
+    var existingSet = {};
+    for (var c = 0; c < curHeaders.length; c++) {
+      var trimmed = String(curHeaders[c] || '').trim();
+      if (trimmed) {
+        existingSet[trimmed] = true;
+      }
+    }
+    for (var h = 0; h < headers.length; h++) {
+      if (!existingSet[headers[h]]) {
+        addedColumns.push(headers[h]);
+      }
+    }
+    if (addedColumns.length > 0) {
+      var nextCol = curLastCol + 1;
+      var maxCols = sheet.getMaxColumns();
+      if (nextCol + addedColumns.length - 1 > maxCols) {
+        sheet.insertColumnsAfter(maxCols, (nextCol + addedColumns.length - 1) - maxCols);
+      }
+      sheet.getRange(1, nextCol, 1, addedColumns.length).setValues([addedColumns]);
+    }
   }
+
   var lastCol = Math.max(sheet.getLastColumn(), headers.length);
   var headerRow = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
   var headerRange = sheet.getRange(1, 1, 1, lastCol);
@@ -519,6 +600,7 @@ function setupSheetHeaders(sheet, headers) {
       sheet.getRange(2, col + 1, Math.max(sheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
     }
   }
+  return addedColumns;
 }
 
 function removeEmptyDefaultSheet(ss) {
@@ -755,7 +837,8 @@ function serializeMaster(row) {
     buffer_min: Number(row.buffer_min) || 0,
     plan: String(row.plan || 'free'),
     plan_until: normalizeDateCell(row.plan_until),
-    created_at: normalizeTimestampCell(row.created_at)
+    created_at: normalizeTimestampCell(row.created_at),
+    timezone: normalizeTimezone(row.timezone)
   };
 }
 
@@ -769,7 +852,7 @@ function isMasterProActive(master) {
   }
   var until = normalizeDateCell(master.plan_until);
   if (until && isValidDateStr(until)) {
-    return until >= todayDateStr();
+    return until >= todayDateStr(master.timezone);
   }
   return true;
 }
@@ -800,8 +883,9 @@ function countMonthlyOnlineBookings(masterId, monthStr, preloadedRows) {
 }
 
 function getMasterPlanUsage(master, preloadedRows) {
+  var masterTz = normalizeTimezone(master && master.timezone);
   var isPro = isMasterProActive(master);
-  var monthStr = currentMonthStr();
+  var monthStr = currentMonthStr(masterTz);
   var limit = APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT;
   var used = countMonthlyOnlineBookings(master.tg_id, monthStr, preloadedRows);
 
@@ -851,7 +935,8 @@ function getOrCreateMaster(tgUser) {
       buffer_min: 15,
       plan: 'free',
       plan_until: '',
-      created_at: nowIso()
+      created_at: nowIso(APP_CONFIG.TIMEZONE),
+      timezone: APP_CONFIG.TIMEZONE
     };
 
     appendRowObject('masters', record);
@@ -862,12 +947,22 @@ function getOrCreateMaster(tgUser) {
 
 function upsertMasterProfile(tgUser, profileData) {
   var tgId = String(tgUser.id);
+  var requestedTz = profileData && typeof profileData.timezone !== 'undefined'
+    ? String(profileData.timezone || '').trim()
+    : '';
+  if (requestedTz && !isAllowedTimezone(requestedTz)) {
+    throw createAppError('VALIDATION_ERROR', 'Выбран неподдерживаемый часовой пояс');
+  }
+
   return withScriptLock(function () {
     var existing = findMasterByTgId(tgId);
     var bufferMin = parseInt(profileData.buffer_min, 10);
     if (isNaN(bufferMin) || bufferMin < 0 || bufferMin > 180) {
       bufferMin = 15;
     }
+    var resolvedTz = requestedTz
+      ? requestedTz
+      : normalizeTimezone(existing && existing.timezone);
 
     var record = {
       tg_id: tgId,
@@ -878,7 +973,8 @@ function upsertMasterProfile(tgUser, profileData) {
       buffer_min: bufferMin,
       plan: existing ? String(existing.plan || 'free') : 'free',
       plan_until: existing ? normalizeDateCell(existing.plan_until) : '',
-      created_at: existing && existing.created_at ? normalizeTimestampCell(existing.created_at) : nowIso()
+      created_at: existing && existing.created_at ? normalizeTimestampCell(existing.created_at) : nowIso(resolvedTz),
+      timezone: resolvedTz
     };
 
     if (existing) {
@@ -1063,10 +1159,15 @@ function resolveDayScheduleServer(dateStr, schedules) {
 /**
  * Finds confirmed future bookings that conflict with the updated schedule.
  */
-function findScheduleConflicts(masterId, schedules, specificDateOnly, preloadedBookings) {
+function findScheduleConflicts(masterId, schedules, specificDateOnly, preloadedBookings, masterTimezone) {
   var targetMaster = String(masterId);
-  var todayStr = todayDateStr();
-  var nowMin = timeStrToMinutes(nowTimeStr());
+  var tz = masterTimezone ? normalizeTimezone(masterTimezone) : null;
+  if (!tz) {
+    var masterRow = findMasterByTgId(targetMaster);
+    tz = normalizeTimezone(masterRow && masterRow.timezone);
+  }
+  var todayStr = todayDateStr(tz);
+  var nowMin = timeStrToMinutes(nowTimeStr(tz));
   var rows = Array.isArray(preloadedBookings) ? preloadedBookings : readSheetObjects('bookings');
   var conflicts = [];
 
@@ -1593,12 +1694,6 @@ function createClientBooking(tgUser, payload) {
     throw createAppError('VALIDATION_ERROR', 'Укажите корректный номер телефона');
   }
 
-  var todayStrPre = todayDateStr();
-  var maxDateStr = addDaysToDateStr(todayStrPre, APP_CONFIG.MAX_BOOKING_DAYS_AHEAD);
-  if (dateStr > maxDateStr) {
-    throw createAppError('DATE_OUT_OF_RANGE', 'Запись доступна не более чем на ' + APP_CONFIG.MAX_BOOKING_DAYS_AHEAD + ' дней вперёд.');
-  }
-
   var clientPhone = normalizePhoneForStorage(rawPhone);
 
   return withScriptLock(function () {
@@ -1660,8 +1755,14 @@ function createClientBooking(tgUser, payload) {
       throw createAppError('PRICE_CHANGED', 'Длительность услуги изменилась. Обновите страницу и выберите время заново.');
     }
 
-    var todayStr = todayDateStr();
-    var nowMin = timeStrToMinutes(nowTimeStr());
+    var masterTz = normalizeTimezone(master.timezone);
+    var todayStr = todayDateStr(masterTz);
+    var maxDateStr = addDaysToDateStr(todayStr, APP_CONFIG.MAX_BOOKING_DAYS_AHEAD);
+    if (dateStr > maxDateStr) {
+      throw createAppError('DATE_OUT_OF_RANGE', 'Запись доступна не более чем на ' + APP_CONFIG.MAX_BOOKING_DAYS_AHEAD + ' дней вперёд.');
+    }
+
+    var nowMin = timeStrToMinutes(nowTimeStr(masterTz));
     var startMin = timeStrToMinutes(startTime);
     var endMin = startMin + service.duration_min;
 
@@ -1719,7 +1820,7 @@ function createClientBooking(tgUser, payload) {
       status: 'confirmed',
       reminded_24h: false,
       reminded_2h: false,
-      created_at: nowIso()
+      created_at: nowIso(masterTz)
     };
 
     var appended = appendRowObject('bookings', record);
@@ -1773,7 +1874,11 @@ function cancelClientBooking(tgUser, bookingId) {
       }
 
       var updated = serializeBooking(r);
-      var visitMs = parseProjectDateTimeMs(updated.date, updated.start_time);
+      var masterRow = findMasterByTgId(updated.master_id);
+      var masterObj = masterRow ? serializeMaster(masterRow) : null;
+      var masterTz = normalizeTimezone(masterObj && masterObj.timezone);
+
+      var visitMs = parseProjectDateTimeMs(updated.date, updated.start_time, masterTz);
       if (!isNaN(visitMs)) {
         var diffMin = (visitMs - Date.now()) / 60000;
         if (diffMin < APP_CONFIG.MIN_CANCEL_LEAD_MIN) {
@@ -1792,10 +1897,9 @@ function cancelClientBooking(tgUser, bookingId) {
       // Update preloaded row in memory so caller avoids a second sheet read
       rows[i].status = 'cancelled';
 
-      var masterRow = findMasterByTgId(updated.master_id);
       return {
         booking: updated,
-        master: masterRow ? serializeMaster(masterRow) : null,
+        master: masterObj,
         all_bookings: rows
       };
     }
@@ -1912,6 +2016,8 @@ function createManualMasterBooking(masterId, payload) {
       throw createAppError('VALIDATION_ERROR', 'Запись не может заканчиваться позже 23:59');
     }
 
+    var masterRow = findMasterByTgId(targetMaster);
+    var masterTz = normalizeTimezone(masterRow && masterRow.timezone);
     var allBookings = readSheetObjects('bookings');
     if (hasBookingConflict(allBookings, targetMaster, dateStr, startMin, endMin, 0, '')) {
       throw createAppError('SLOT_TAKEN', 'На это время уже есть другая активная запись');
@@ -1933,7 +2039,7 @@ function createManualMasterBooking(masterId, payload) {
       status: 'confirmed',
       reminded_24h: true,
       reminded_2h: true,
-      created_at: nowIso()
+      created_at: nowIso(masterTz)
     };
 
     var appended = appendRowObject('bookings', record);
@@ -1962,10 +2068,10 @@ function createManualMasterBooking(masterId, payload) {
  */
 function findDueBookingReminders() {
   var nowMs = Date.now();
-  var todayStr = todayDateStr();
   var rawBookings = readSheetObjects('bookings');
   var mastersRows = readSheetObjects('masters');
   var mastersById = {};
+  var todayByTz = {};
 
   for (var m = 0; m < mastersRows.length; m++) {
     var sm = serializeMaster(mastersRows[m]);
@@ -1982,11 +2088,23 @@ function findDueBookingReminders() {
     if (!isNumericIdStr(b.client_tg_id)) {
       continue;
     }
-    if (!b.date || b.date < todayStr) {
+
+    var master = mastersById[b.master_id] || {
+      tg_id: b.master_id,
+      name: 'Мастер',
+      address: '',
+      note_for_clients: '',
+      timezone: APP_CONFIG.TIMEZONE
+    };
+    var masterTz = normalizeTimezone(master.timezone);
+    if (!todayByTz[masterTz]) {
+      todayByTz[masterTz] = todayDateStr(masterTz);
+    }
+    if (!b.date || b.date < todayByTz[masterTz]) {
       continue;
     }
 
-    var visitMs = parseProjectDateTimeMs(b.date, b.start_time);
+    var visitMs = parseProjectDateTimeMs(b.date, b.start_time, masterTz);
     if (isNaN(visitMs)) {
       continue;
     }
@@ -1997,7 +2115,6 @@ function findDueBookingReminders() {
 
     var handled2h = isReminderHandled(raw.reminded_2h);
     var handled24h = isReminderHandled(raw.reminded_24h);
-    var master = mastersById[b.master_id] || { tg_id: b.master_id, name: 'Мастер', address: '', note_for_clients: '' };
 
     // 2h reminder window: 15 min .. 150 min (2.5 hours) before visit
     if (!handled2h && diffMin >= 15 && diffMin <= 150) {

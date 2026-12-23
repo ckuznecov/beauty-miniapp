@@ -1,6 +1,9 @@
 /**
  * BeautyBooking TMA (Окошко) - HTTP Entrypoints, Security & API Router
- * Release v1.1.3:
+ * Release v1.2.0:
+ *  - Master timezone propagated to all bootstrap/mutation responses & date/time helpers
+ *  - SemVer 1.2.0
+ * Previous v1.1.3:
  *  - Single bookings sheet read per request + 30-day master history window
  *  - Machine-readable error_code contract & safe INTERNAL_ERROR masking
  *  - Minimized client response (no plan_usage leak), added user / server_now_ms / min_lead_min
@@ -12,7 +15,7 @@ function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.1.3',
+    version: '1.2.0',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -166,7 +169,8 @@ function routeApiAction(action, initData, data) {
 
 function handleMasterBootstrap(tgUser) {
   var ensured = getOrCreateMaster(tgUser);
-  var todayStr = todayDateStr();
+  var masterTz = normalizeTimezone(ensured.master.timezone);
+  var todayStr = todayDateStr(masterTz);
   var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
   var allBookings = readSheetObjects('bookings');
 
@@ -182,7 +186,7 @@ function handleMasterBootstrap(tgUser) {
     booked_slots: getActiveBookingSlots(tgUser.id, todayStr, allBookings),
     client_notes: getClientNotesMap(tgUser.id),
     server_today: todayStr,
-    server_time: nowTimeStr(),
+    server_time: nowTimeStr(masterTz),
     server_now_ms: Date.now(),
     free_plan_limit: APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT
   };
@@ -190,7 +194,8 @@ function handleMasterBootstrap(tgUser) {
 
 function handleMasterGetBookings(tgUser) {
   var ensured = getOrCreateMaster(tgUser);
-  var todayStr = todayDateStr();
+  var masterTz = normalizeTimezone(ensured.master.timezone);
+  var todayStr = todayDateStr(masterTz);
   var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
   var allBookings = readSheetObjects('bookings');
 
@@ -201,7 +206,7 @@ function handleMasterGetBookings(tgUser) {
     booked_slots: getActiveBookingSlots(tgUser.id, todayStr, allBookings),
     client_notes: getClientNotesMap(tgUser.id),
     server_today: todayStr,
-    server_time: nowTimeStr(),
+    server_time: nowTimeStr(masterTz),
     server_now_ms: Date.now()
   };
 }
@@ -215,10 +220,11 @@ function handleMasterUpdateBookingStatus(tgUser, data) {
     notifyBookingStatusByMaster(res.master, res.booking, res.prev_status);
   }
 
-  var todayStr = todayDateStr();
+  var masterObj = res.master || getOrCreateMaster(tgUser).master;
+  var masterTz = normalizeTimezone(masterObj.timezone);
+  var todayStr = todayDateStr(masterTz);
   var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
   var allBookings = res.all_bookings;
-  var masterObj = res.master || getOrCreateMaster(tgUser).master;
 
   return {
     ok: true,
@@ -231,10 +237,11 @@ function handleMasterUpdateBookingStatus(tgUser, data) {
 
 function handleMasterCreateManualBooking(tgUser, data) {
   var created = createManualMasterBooking(tgUser.id, data || {});
-  var todayStr = todayDateStr();
+  var masterObj = getOrCreateMaster(tgUser).master;
+  var masterTz = normalizeTimezone(masterObj.timezone);
+  var todayStr = todayDateStr(masterTz);
   var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
   var allBookings = created.all_bookings;
-  var masterObj = getOrCreateMaster(tgUser).master;
 
   return {
     ok: true,
@@ -262,7 +269,14 @@ function handleMasterSaveProfile(tgUser, data) {
     return { ok: false, error_code: 'VALIDATION_ERROR', error: 'Укажите ваше имя или название студии' };
   }
   var savedMaster = upsertMasterProfile(tgUser, data || {});
-  return { ok: true, master: savedMaster };
+  var masterTz = normalizeTimezone(savedMaster.timezone);
+  return {
+    ok: true,
+    master: savedMaster,
+    server_today: todayDateStr(masterTz),
+    server_time: nowTimeStr(masterTz),
+    server_now_ms: Date.now()
+  };
 }
 
 function handleMasterSaveService(tgUser, data) {
@@ -326,7 +340,8 @@ function handleClientBootstrap(tgUser, data) {
   }
 
   var master = serializeMaster(masterRow);
-  var todayStr = todayDateStr();
+  var masterTz = normalizeTimezone(master.timezone);
+  var todayStr = todayDateStr(masterTz);
   var allBookings = readSheetObjects('bookings');
   var planUsage = getMasterPlanUsage(master, allBookings);
 
@@ -340,7 +355,8 @@ function handleClientBootstrap(tgUser, data) {
       address: master.address,
       note_for_clients: master.note_for_clients,
       buffer_min: master.buffer_min,
-      plan: planUsage.plan
+      plan: planUsage.plan,
+      timezone: masterTz
     },
     show_viral_badge: !planUsage.is_pro,
     booking_limit_reached: planUsage.limit_reached,
@@ -351,7 +367,7 @@ function handleClientBootstrap(tgUser, data) {
     booked_slots: getActiveBookingSlots(masterId, todayStr, allBookings),
     my_bookings: getClientBookingsForMaster(masterId, tgUser.id, allBookings),
     server_today: todayStr,
-    server_time: nowTimeStr(),
+    server_time: nowTimeStr(masterTz),
     server_now_ms: Date.now()
   };
 }
@@ -366,7 +382,8 @@ function handleClientCreateBooking(tgUser, data) {
     }
   }
 
-  var todayStr = todayDateStr();
+  var masterTz = normalizeTimezone(created.master && created.master.timezone);
+  var todayStr = todayDateStr(masterTz);
   var allBookings = created.all_bookings;
   var planUsage = getMasterPlanUsage(created.master, allBookings);
 
@@ -378,7 +395,7 @@ function handleClientCreateBooking(tgUser, data) {
     booked_slots: getActiveBookingSlots(created.master.tg_id, todayStr, allBookings),
     my_bookings: getClientBookingsForMaster(created.master.tg_id, tgUser.id, allBookings),
     server_today: todayStr,
-    server_time: nowTimeStr(),
+    server_time: nowTimeStr(masterTz),
     server_now_ms: Date.now()
   };
 }
@@ -388,7 +405,8 @@ function handleClientCancelBooking(tgUser, data) {
   var cancelled = cancelClientBooking(tgUser, bookingId);
   notifyClientCancelledBooking(cancelled.master, cancelled.booking);
 
-  var todayStr = todayDateStr();
+  var masterTz = normalizeTimezone(cancelled.master && cancelled.master.timezone);
+  var todayStr = todayDateStr(masterTz);
   var masterId = cancelled.booking.master_id;
   var allBookings = cancelled.all_bookings;
   var planUsage = cancelled.master
@@ -403,7 +421,7 @@ function handleClientCancelBooking(tgUser, data) {
     booked_slots: getActiveBookingSlots(masterId, todayStr, allBookings),
     my_bookings: getClientBookingsForMaster(masterId, tgUser.id, allBookings),
     server_today: todayStr,
-    server_time: nowTimeStr(),
+    server_time: nowTimeStr(masterTz),
     server_now_ms: Date.now()
   };
 }

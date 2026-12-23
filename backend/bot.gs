@@ -1,6 +1,8 @@
 /**
  * BeautyBooking TMA (Окошко) - Telegram Bot, Webhook, Notifications & Reminders
- * Release v1.1.2:
+ * Release v1.2.0:
+ *  - Timezone label suffix (UTC+X) in client notifications & reminders for non-Moscow masters
+ * Previous v1.1.2:
  *  - Network error isolation inside callTelegramApi()
  *  - Independent client/master notification try/catch isolation
  *  - Concurrency-safe processBookingReminders() with CacheService lock, per-item try/catch,
@@ -354,7 +356,7 @@ function sendBookingReminderMessage(master, booking, reminderType) {
     '',
     '✨ <b>Услуга:</b> ' + escapeTgHtml(booking.service_title),
     '📅 <b>Дата:</b> ' + dateDisplay,
-    '🕒 <b>Время:</b> ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time),
+    '🕒 <b>Время:</b> ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time) + formatMasterTzSuffix(master),
     '👤 <b>Мастер:</b> ' + escapeTgHtml(master.name || 'Мастер')
   ];
 
@@ -497,6 +499,14 @@ function formatRuDateDots(dateStr) {
   return parts[2] + '.' + parts[1] + '.' + parts[0];
 }
 
+function formatMasterTzSuffix(master) {
+  var tz = normalizeTimezone(master && master.timezone);
+  if (tz === APP_CONFIG.TIMEZONE) {
+    return '';
+  }
+  return ' (' + getTimezoneUtcLabel(tz) + ')';
+}
+
 /**
  * Sends instant booking notifications to client and master in completely isolated try/catch blocks.
  */
@@ -513,7 +523,7 @@ function notifyNewBooking(master, booking) {
         '',
         '✨ <b>Услуга:</b> ' + escapeTgHtml(booking.service_title) + ' (' + priceDisplay + ')',
         '📅 <b>Дата:</b> ' + dateDisplay,
-        '🕒 <b>Время:</b> ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time),
+        '🕒 <b>Время:</b> ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time) + formatMasterTzSuffix(master),
         '👤 <b>Мастер:</b> ' + escapeTgHtml((master && master.name) || 'Мастер')
       ];
       if (master && master.address) {
@@ -602,7 +612,7 @@ function notifyClientCancelledBooking(master, booking) {
       var clientMsg =
         '❌ <b>Запись отменена</b>\n\n' +
         'Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
-        'Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time);
+        'Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + formatMasterTzSuffix(master);
       sendTelegramMessage(booking.client_tg_id, clientMsg, null, 'HTML');
     }
   } catch (clientErr) {
@@ -649,7 +659,7 @@ function notifyBookingStatusByMaster(master, booking, prevStatus) {
         '❌ <b>Мастер отменил запись</b>\n\n' +
         '👤 Мастер: ' + escapeTgHtml(masterName) + '\n' +
         '✨ Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
-        '📅 Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + '\n\n' +
+        '📅 Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + formatMasterTzSuffix(master) + '\n\n' +
         'Вы можете выбрать другое удобное время по кнопке ниже.';
       sendTelegramMessage(booking.client_tg_id, cancelMsg, {
         inline_keyboard: [[
@@ -664,7 +674,7 @@ function notifyBookingStatusByMaster(master, booking, prevStatus) {
         '✅ <b>Запись снова подтверждена!</b>\n\n' +
         '👤 Мастер: ' + escapeTgHtml(masterName) + '\n' +
         '✨ Услуга: ' + escapeTgHtml(booking.service_title) + '\n' +
-        '📅 Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time);
+        '📅 Дата и время: ' + dateDisplay + ', ' + escapeTgHtml(booking.start_time) + ' – ' + escapeTgHtml(booking.end_time) + formatMasterTzSuffix(master);
       sendTelegramMessage(booking.client_tg_id, restoreMsg, {
         inline_keyboard: [[
           { text: '📋 Мои записи', web_app: { url: clientUrl } }
