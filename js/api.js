@@ -1,9 +1,16 @@
 /**
- * BeautyBooking TMA - Unified Backend Transport Layer
+ * Okoshko TMA - Unified Backend Transport Layer (v1.1.4)
  * All network communication goes exclusively through this module.
  * Migrating from GAS to VPS requires replacing only this file.
  */
 (function () {
+  var READ_ACTIONS = {
+    master_bootstrap: true,
+    master_get_bookings: true,
+    client_bootstrap: true
+  };
+  var READ_RETRY_DELAY_MS = 950;
+
   function getTelegramInitData() {
     if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) {
       return window.Telegram.WebApp.initData;
@@ -11,9 +18,20 @@
     return '';
   }
 
-  async function request(action, data, options) {
-    var opts = options || {};
-    var timeoutMs = opts.timeoutMs || window.APP_CONFIG.REQUEST_TIMEOUT_MS || 20000;
+  function delay(ms) {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  function makeApiError(message, code, retryable) {
+    var err = new Error(message || 'Ошибка сервера');
+    err.code = code || 'API_ERROR';
+    err.retryable = Boolean(retryable);
+    return err;
+  }
+
+  async function executeFetch(action, data, timeoutMs) {
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timerId = null;
 
@@ -47,19 +65,26 @@
         parsed = JSON.parse(rawText);
       } catch (parseErr) {
         console.error('[API] Non-JSON response:', rawText.slice(0, 300));
-        throw new Error('Сервер вернул некорректный ответ. Попробуйте ещё раз.');
+        throw makeApiError('Сервер вернул некорректный ответ. Попробуйте ещё раз.', 'BAD_RESPONSE', true);
       }
 
       if (!response.ok || !parsed.ok) {
-        throw new Error(parsed.error || ('Ошибка сервера (' + response.status + ')'));
+        throw makeApiError(
+          parsed.error || ('Ошибка сервера (' + response.status + ')'),
+          parsed.error_code || 'API_ERROR',
+          false
+        );
       }
 
       return parsed;
     } catch (err) {
       if (err && err.name === 'AbortError') {
-        throw new Error('Превышено время ожидания ответа от сервера.');
+        throw makeApiError('Превышено время ожидания ответа от сервера.', 'TIMEOUT', true);
       }
-      throw err;
+      if (err && typeof err.code === 'string') {
+        throw err;
+      }
+      throw makeApiError('Проблема с сетью. Проверьте интернет-соединение.', 'NETWORK_ERROR', true);
     } finally {
       if (timerId) {
         clearTimeout(timerId);
@@ -67,13 +92,27 @@
     }
   }
 
+  /**
+   * Sends an API action. Performs 1 automatic retry with backoff ONLY for read actions
+   * on transient network/timeout errors. Never retries mutations.
+   */
+  async function request(action, data, options) {
+    var opts = options || {};
+    var timeoutMs = opts.timeoutMs || (window.APP_CONFIG && window.APP_CONFIG.REQUEST_TIMEOUT_MS) || 20000;
+    var canRetry = Boolean(READ_ACTIONS[action]);
+
+    try {
+      return await executeFetch(action, data, timeoutMs);
+    } catch (firstErr) {
+      if (!canRetry || !firstErr || !firstErr.retryable) {
+        throw firstErr;
+      }
+      await delay(READ_RETRY_DELAY_MS);
+      return executeFetch(action, data, timeoutMs);
+    }
+  }
+
   window.API = {
-    ping: function () {
-      return request('ping', {});
-    },
-    authCheck: function () {
-      return request('auth_check', {});
-    },
     masterBootstrap: function () {
       return request('master_bootstrap', {});
     },

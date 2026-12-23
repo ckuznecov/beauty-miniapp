@@ -16,6 +16,8 @@
     clientNotes: {},
     serverToday: '',
     serverTime: '',
+    serverClockOffsetMs: 0,
+    isSubmitting: false,
     planUsage: null,
     freePlanLimit: 15,
     activeTab: 'bookings',
@@ -32,6 +34,45 @@
 
   function ico(name, size) {
     return window.Icons ? window.Icons.get(name, size || 16) : '';
+  }
+
+  function getLiveNow() {
+    return window.BookingUtils.getSyncedMoscowNow(
+      masterState.serverClockOffsetMs,
+      masterState.serverToday,
+      masterState.serverTime
+    );
+  }
+
+  function syncMasterClock(res) {
+    if (res && typeof res.server_now_ms === 'number' && !isNaN(res.server_now_ms)) {
+      masterState.serverClockOffsetMs = res.server_now_ms - Date.now();
+    }
+    if (res && res.server_today) {
+      masterState.serverToday = res.server_today;
+    }
+    if (res && res.server_time) {
+      masterState.serverTime = res.server_time;
+    }
+  }
+
+  function isMasterScreenActive() {
+    var appState = window.AppUI.getState();
+    return appState && appState.role === 'master';
+  }
+
+  function beginMasterAction() {
+    if (masterState.isSubmitting || window.AppUI.isBusy()) {
+      return false;
+    }
+    masterState.isSubmitting = true;
+    window.AppUI.setBusy(true);
+    return true;
+  }
+
+  function endMasterAction() {
+    masterState.isSubmitting = false;
+    window.AppUI.setBusy(false);
   }
 
   function formatPrice(price) {
@@ -65,6 +106,8 @@
     masterState.clientNotes = data.client_notes || {};
     masterState.serverToday = data.server_today || window.BookingUtils.getMoscowNow().date;
     masterState.serverTime = data.server_time || window.BookingUtils.getMoscowNow().time;
+    syncMasterClock(data);
+    masterState.isSubmitting = false;
     masterState.planUsage = data.plan_usage || null;
     masterState.freePlanLimit = data.free_plan_limit || 15;
     masterState.weeklyDraft = window.BookingUtils.buildWeeklyScheduleDraft(masterState.schedules);
@@ -86,6 +129,7 @@
     updateHeader();
     syncNavHighlight();
     renderActiveTab();
+    return data;
   }
 
   function updateHeader() {
@@ -113,6 +157,9 @@
   }
 
   function setTab(tabName) {
+    if (masterState.isSubmitting || window.AppUI.isBusy()) {
+      return;
+    }
     masterState.activeTab = tabName;
     syncNavHighlight();
     renderActiveTab();
@@ -137,7 +184,7 @@
   /* ========================== BOOKINGS TAB ========================== */
 
   function splitBookingsByFilter() {
-    var today = masterState.serverToday;
+    var today = getLiveNow().date;
     var all = masterState.bookings || [];
 
     var todayList = all.filter(function (b) {
@@ -199,13 +246,13 @@
     if (pu && !pu.is_pro && pu.limit_reached) {
       limitBannerHtml =
         '<div class="alert-banner alert-banner--danger">' +
-          '<b>Лимит бесплатного тарифа исчерпан (' + pu.used_this_month + '/' + pu.monthly_limit + ').</b> ' +
+          '<b>Лимит бесплатного тарифа исчерпан (' + esc(pu.used_this_month) + '/' + esc(pu.monthly_limit) + ').</b> ' +
           'Новые онлайн-записи приостановлены до нового месяца. Ручное добавление записей продолжает работать.' +
         '</div>';
     } else if (pu && !pu.is_pro && pu.used_this_month >= Math.max(1, pu.monthly_limit - 3)) {
       limitBannerHtml =
         '<div class="alert-banner alert-banner--warn">' +
-          'На бесплатном тарифе использовано <b>' + pu.used_this_month + ' из ' + pu.monthly_limit + '</b> онлайн-записей в этом месяце (осталось ' + pu.remaining + ').' +
+          'На бесплатном тарифе использовано <b>' + esc(pu.used_this_month) + ' из ' + esc(pu.monthly_limit) + '</b> онлайн-записей в этом месяце (осталось ' + esc(pu.remaining) + ').' +
         '</div>';
     }
 
@@ -233,7 +280,8 @@
 
   function renderMasterBookingCard(b) {
     var utils = window.BookingUtils;
-    var isToday = b.date === masterState.serverToday;
+    var liveToday = getLiveNow().date;
+    var isToday = b.date === liveToday;
     var dateLabel = isToday ? 'Сегодня' : utils.formatShortDate(b.date);
     var status = String(b.status || 'confirmed').toLowerCase();
 
@@ -253,9 +301,10 @@
     var contactParts = [
       '<span class="client-chip">' + ico('user', 14) + '<b>' + esc(b.client_name || 'Клиент') + '</b></span>'
     ];
-    if (b.client_username) {
+    var safeUsername = utils.sanitizeTgUsername(b.client_username);
+    if (safeUsername) {
       contactParts.push(
-        '<a href="https://t.me/' + esc(b.client_username) + '" class="inline-link" data-tg-user="' + esc(b.client_username) + '">@' + esc(b.client_username) + '</a>'
+        '<a href="https://t.me/' + encodeURIComponent(safeUsername) + '" class="inline-link" data-tg-user="' + esc(safeUsername) + '">@' + esc(safeUsername) + '</a>'
       );
     }
     if (b.client_phone) {
@@ -269,7 +318,7 @@
       contactParts.push('<span class="badge badge--muted">Вручную</span>');
     }
 
-    var reminderTagsHtml = b.client_tg_id && status === 'confirmed' && b.date >= masterState.serverToday
+    var reminderTagsHtml = b.client_tg_id && status === 'confirmed' && b.date >= liveToday
       ? '<span class="reminder-tag' + (b.reminded_24h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_24h ? 'check' : 'clock', 12) + '<span>24ч</span></span>' +
         '<span class="reminder-tag' + (b.reminded_2h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_2h ? 'check' : 'clock', 12) + '<span>2ч</span></span>'
       : '';
@@ -320,6 +369,9 @@
     }
 
     document.getElementById('btn-refresh-bookings').addEventListener('click', async function (e) {
+      if (!beginMasterAction()) {
+        return;
+      }
       var btn = e.currentTarget;
       window.AppUI.haptic.impact('light');
       btn.disabled = true;
@@ -327,15 +379,20 @@
         var res = await window.API.masterGetBookings();
         masterState.planUsage = res.plan_usage || masterState.planUsage;
         masterState.bookings = res.bookings || [];
-        updateHeader();
         masterState.bookedSlots = res.booked_slots || [];
         masterState.clientNotes = res.client_notes || {};
-        masterState.serverToday = res.server_today || masterState.serverToday;
-        masterState.serverTime = res.server_time || masterState.serverTime;
-        renderBookingsTab();
+        syncMasterClock(res);
+        updateHeader();
+        endMasterAction();
+        if (isMasterScreenActive() && masterState.activeTab === 'bookings') {
+          renderBookingsTab();
+        }
         window.AppUI.showToast('Список записей обновлён');
       } catch (err) {
-        btn.disabled = false;
+        endMasterAction();
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+        }
         window.AppUI.showToast('Ошибка: ' + err.message);
       }
     });
@@ -349,7 +406,8 @@
         e.preventDefault();
         e.stopPropagation();
         window.AppUI.haptic.impact('light');
-        window.AppUI.openTelegramUrl('https://t.me/' + username);
+        var cleanU = window.BookingUtils.sanitizeTgUsername(username);
+        if (cleanU) { window.AppUI.openTelegramUrl('https://t.me/' + encodeURIComponent(cleanU)); }
       });
     }
 
@@ -390,7 +448,9 @@
   function openBookingActionsModal(booking) {
     var utils = window.BookingUtils;
     var status = String(booking.status || 'confirmed').toLowerCase();
-    var isToday = booking.date === masterState.serverToday;
+    var liveToday = getLiveNow().date;
+    var isToday = booking.date === liveToday;
+    var safeUsername = utils.sanitizeTgUsername(booking.client_username);
     var dateLabel = isToday ? 'Сегодня' : utils.formatShortDate(booking.date);
     var noteKey = getClientNoteKey(booking);
     var noteObj = masterState.clientNotes[noteKey];
@@ -398,8 +458,8 @@
     var telHref = booking.client_phone ? utils.formatTelHref(booking.client_phone) : '';
 
     var summaryClient = [esc(booking.client_name || 'Клиент')];
-    if (booking.client_username) {
-      summaryClient.push('@' + esc(booking.client_username));
+    if (safeUsername) {
+      summaryClient.push('@' + esc(safeUsername));
     }
     if (displayPhone) {
       summaryClient.push(esc(displayPhone));
@@ -425,7 +485,7 @@
           '<span>Завершить визит</span>' +
         '</button>'
       );
-    } else if (status === 'cancelled' && booking.date >= masterState.serverToday) {
+    } else if (status === 'cancelled' && booking.date >= liveToday) {
       actionsHtml.push(
         '<button type="button" class="action-item action-item--accent" id="act-restore">' +
           '<span class="action-item__icon">' + ico('rotate-ccw', 18) + '</span>' +
@@ -434,12 +494,12 @@
       );
     }
 
-    if (booking.client_username) {
+    if (safeUsername) {
       actionsHtml.push(
         '<button type="button" class="action-item" id="act-tg-msg">' +
           '<span class="action-item__icon">' + ico('message-circle', 18) + '</span>' +
           '<span>Написать клиенту</span>' +
-          '<span class="action-item__sub">@' + esc(booking.client_username) + '</span>' +
+          '<span class="action-item__sub">@' + esc(safeUsername) + '</span>' +
         '</button>'
       );
     }
@@ -500,7 +560,7 @@
     if (tgBtn) {
       tgBtn.addEventListener('click', function () {
         window.AppUI.haptic.impact('light');
-        window.AppUI.openTelegramUrl('https://t.me/' + booking.client_username);
+        if (safeUsername) { window.AppUI.openTelegramUrl('https://t.me/' + encodeURIComponent(safeUsername)); }
       });
     }
 
@@ -513,6 +573,9 @@
   }
 
   async function applyMasterBookingStatus(bookingId, nextStatus, btnEl) {
+    if (!beginMasterAction()) {
+      return;
+    }
     if (btnEl) {
       btnEl.disabled = true;
     }
@@ -522,13 +585,17 @@
       masterState.bookings = res.bookings || masterState.bookings;
       masterState.bookedSlots = res.booked_slots || masterState.bookedSlots;
       updateHeader();
-      window.AppUI.closeModal();
-      renderBookingsTab();
+      endMasterAction();
+      window.AppUI.closeModal(true);
+      if (isMasterScreenActive() && masterState.activeTab === 'bookings') {
+        renderBookingsTab();
+      }
       window.AppUI.haptic.notification('success');
       var labels = { completed: 'Запись завершена', cancelled: 'Запись отменена', confirmed: 'Запись восстановлена' };
       window.AppUI.showToast(labels[nextStatus] || 'Статус обновлён');
     } catch (err) {
-      if (btnEl) {
+      endMasterAction();
+      if (btnEl && btnEl.isConnected) {
         btnEl.disabled = false;
       }
       window.AppUI.showToast('Ошибка: ' + err.message);
@@ -580,22 +647,34 @@
 
     document.getElementById('client-note-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if (!beginMasterAction()) {
+        return;
+      }
       var saveBtn = document.getElementById('btn-save-note');
+      var cancelBtn = document.getElementById('btn-cancel-note');
       var text = document.getElementById('cn-text').value.trim();
 
       saveBtn.disabled = true;
+      if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
         var res = await window.API.masterSaveClientNote(noteKey, text);
         masterState.clientNotes = res.client_notes || {};
-        window.AppUI.closeModal();
-        renderBookingsTab();
+        endMasterAction();
+        window.AppUI.closeModal(true);
+        if (isMasterScreenActive() && masterState.activeTab === 'bookings') {
+          renderBookingsTab();
+        }
         window.AppUI.haptic.notification('success');
         window.AppUI.showToast(text ? 'Заметка сохранена' : 'Заметка удалена');
       } catch (err) {
+        endMasterAction();
         window.AppUI.showToast('Ошибка: ' + err.message);
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Сохранить';
+        if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Сохранить';
+        }
       }
     });
   }
@@ -608,7 +687,7 @@
     var defaultDur = firstSrv ? firstSrv.duration_min : 60;
 
     var srvOptions = services.map(function (s) {
-      return '<option value="' + esc(s.id) + '">' + esc(s.title) + ' (' + s.duration_min + ' мин · ' + s.price + ' ₽)</option>';
+      return '<option value="' + esc(s.id) + '">' + esc(s.title) + ' (' + esc(s.duration_min) + ' мин · ' + esc(s.price) + ' ₽)</option>';
     }).join('');
     srvOptions += '<option value="custom">Своя услуга…</option>';
 
@@ -635,7 +714,7 @@
         '<div class="form-row-2">' +
           '<div class="form-group">' +
             '<label class="form-label" for="mb-date">Дата *</label>' +
-            '<input class="input" id="mb-date" type="date" required value="' + esc(masterState.serverToday) + '">' +
+            '<input class="input" id="mb-date" type="date" required value="' + esc(getLiveNow().date) + '">' +
           '</div>' +
           '<div class="form-group">' +
             '<label class="form-label" for="mb-time">Время *</label>' +
@@ -678,7 +757,11 @@
 
     document.getElementById('manual-booking-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if (!beginMasterAction()) {
+        return;
+      }
       var saveBtn = document.getElementById('btn-save-mb');
+      var cancelBtn = document.getElementById('btn-cancel-mb');
       var selId = document.getElementById('mb-service').value;
       var payload = {
         service_id: selId === 'custom' ? '' : selId,
@@ -693,23 +776,31 @@
       };
 
       saveBtn.disabled = true;
+      if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
         var res = await window.API.masterCreateManualBooking(payload);
         masterState.planUsage = res.plan_usage || masterState.planUsage;
         masterState.bookings = res.bookings || masterState.bookings;
         masterState.bookedSlots = res.booked_slots || masterState.bookedSlots;
-        updateHeader();
         masterState.clientNotes = res.client_notes || masterState.clientNotes;
-        masterState.bookingFilter = payload.date === masterState.serverToday ? 'today' : 'upcoming';
-        window.AppUI.closeModal();
-        renderBookingsTab();
+        updateHeader();
+        masterState.bookingFilter = payload.date === getLiveNow().date ? 'today' : 'upcoming';
+        endMasterAction();
+        window.AppUI.closeModal(true);
+        if (isMasterScreenActive() && masterState.activeTab === 'bookings') {
+          renderBookingsTab();
+        }
         window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Запись добавлена');
       } catch (err) {
+        endMasterAction();
         window.AppUI.showToast('Ошибка: ' + err.message);
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Добавить';
+        if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Добавить';
+        }
       }
     });
   }
@@ -748,8 +839,8 @@
       bookings: masterState.bookedSlots,
       daysCount: 7,
       stepMin: masterState.freeWinStepMin,
-      serverToday: masterState.serverToday,
-      serverTime: masterState.serverTime
+      serverToday: getLiveNow().date,
+      serverTime: getLiveNow().time
     });
 
     var lineCount = freeWin.text.split('\n').length;
@@ -771,7 +862,7 @@
           '<select class="select" id="fw-service">' +
             activeServices.map(function (s) {
               var sel = selectedService && s.id === selectedService.id ? ' selected' : '';
-              return '<option value="' + esc(s.id) + '"' + sel + '>' + esc(s.title) + ' (' + s.duration_min + ' мин)</option>';
+              return '<option value="' + esc(s.id) + '"' + sel + '>' + esc(s.title) + ' (' + esc(s.duration_min) + ' мин)</option>';
             }).join('') +
           '</select>' +
         '</div>'
@@ -808,7 +899,7 @@
     }).join('');
 
     var exceptions = masterState.schedules
-      .filter(function (s) { return Boolean(s.specific_date) && s.specific_date >= masterState.serverToday; })
+      .filter(function (s) { return Boolean(s.specific_date) && s.specific_date >= getLiveNow().date; })
       .sort(function (a, b) { return a.specific_date.localeCompare(b.specific_date); });
 
     var excListHtml = exceptions.length === 0
@@ -970,10 +1061,14 @@
     });
 
     document.getElementById('btn-save-weekly').addEventListener('click', async function (e) {
+      if (!beginMasterAction()) {
+        return;
+      }
       var btn = e.currentTarget;
       for (var i = 0; i < masterState.weeklyDraft.length; i++) {
         var d = masterState.weeklyDraft[i];
         if (!d.is_day_off && window.BookingUtils.timeToMinutes(d.start_time) >= window.BookingUtils.timeToMinutes(d.end_time)) {
+          endMasterAction();
           window.AppUI.showToast('Проверьте время в ' + window.BookingUtils.WEEKDAYS_SHORT[d.day_of_week]);
           return;
         }
@@ -985,13 +1080,23 @@
         var res = await window.API.masterSaveWeeklySchedule(masterState.weeklyDraft);
         masterState.schedules = res.schedules || [];
         masterState.weeklyDraft = window.BookingUtils.buildWeeklyScheduleDraft(masterState.schedules);
-        renderScheduleTab();
+        endMasterAction();
+        if (isMasterScreenActive() && masterState.activeTab === 'schedule') {
+          renderScheduleTab();
+        }
         window.AppUI.haptic.notification('success');
-        window.AppUI.showToast('Недельный график сохранён');
+        if (res.conflicts && res.conflicts.length > 0) {
+          openScheduleConflictsModal(res.conflicts);
+        } else {
+          window.AppUI.showToast('Недельный график сохранён');
+        }
       } catch (err) {
+        endMasterAction();
         window.AppUI.showToast('Ошибка: ' + err.message);
-        btn.disabled = false;
-        btn.textContent = 'Сохранить график';
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = 'Сохранить график';
+        }
       }
     });
 
@@ -1000,30 +1105,78 @@
     var delBtns = document.querySelectorAll('[data-del-exc]');
     for (var k = 0; k < delBtns.length; k++) {
       delBtns[k].addEventListener('click', async function (e) {
+        if (!beginMasterAction()) {
+          return;
+        }
         var btn = e.currentTarget;
         var excId = btn.getAttribute('data-del-exc');
         btn.disabled = true;
         try {
           var res = await window.API.masterDeleteDateException(excId);
           masterState.schedules = res.schedules || [];
-          renderScheduleTab();
+          endMasterAction();
+          if (isMasterScreenActive() && masterState.activeTab === 'schedule') {
+            renderScheduleTab();
+          }
           window.AppUI.haptic.notification('success');
           window.AppUI.showToast('Исключение удалено');
         } catch (err) {
-          btn.disabled = false;
+          endMasterAction();
+          if (btn && btn.isConnected) {
+            btn.disabled = false;
+          }
           window.AppUI.showToast('Ошибка: ' + err.message);
         }
       });
     }
   }
 
+
+  function openScheduleConflictsModal(conflicts) {
+    if (!Array.isArray(conflicts) || conflicts.length === 0) {
+      return;
+    }
+    var utils = window.BookingUtils;
+    var itemsHtml = conflicts.map(function (c) {
+      var reasonText = c.reason === 'day_off' ? 'Попадает на выходной' : 'Вне новых часов работы';
+      return (
+        '<div class="conflict-item">' +
+          '<div class="conflict-item__top">' +
+            '<span class="conflict-item__time">' + esc(utils.formatShortDate(c.date)) + ' · ' + esc(c.start_time + '–' + c.end_time) + '</span>' +
+            '<span class="badge badge--compact badge--danger">' + esc(reasonText) + '</span>' +
+          '</div>' +
+          '<div class="conflict-item__title">' + esc(c.service_title || 'Запись') + '</div>' +
+          '<div class="conflict-item__client">' + esc(c.client_name || 'Клиент') + '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    var bodyHtml =
+      '<p class="card__text" style="margin-bottom:12px;">График сохранён, но у вас уже есть подтверждённые записи, которые попадают на закрытое время (' + esc(conflicts.length) + ' шт.). Свяжитесь с клиентами или перенесите визиты:</p>' +
+      '<div class="conflict-list">' + itemsHtml + '</div>' +
+      '<div class="btn-row">' +
+        '<button type="button" class="btn btn--secondary" id="btn-close-conflicts">Понятно</button>' +
+        '<button type="button" class="btn btn--primary" id="btn-conflicts-to-bookings">К записям</button>' +
+      '</div>';
+
+    window.AppUI.openModal('Внимание: есть записи', bodyHtml);
+    document.getElementById('btn-close-conflicts').addEventListener('click', function () {
+      window.AppUI.closeModal(false);
+    });
+    document.getElementById('btn-conflicts-to-bookings').addEventListener('click', function () {
+      window.AppUI.closeModal(true);
+      setTab('bookings');
+    });
+  }
+
   function openExceptionModal() {
-    var defaultDate = window.BookingUtils.addDays(masterState.serverToday, 1);
+    var liveToday = getLiveNow().date;
+    var defaultDate = window.BookingUtils.addDays(liveToday, 1);
     var formHtml =
       '<form id="exc-form">' +
         '<div class="form-group">' +
           '<label class="form-label" for="exc-date">Дата *</label>' +
-          '<input class="input" id="exc-date" type="date" required min="' + esc(masterState.serverToday) + '" value="' + esc(defaultDate) + '">' +
+          '<input class="input" id="exc-date" type="date" required min="' + esc(liveToday) + '" value="' + esc(defaultDate) + '">' +
         '</div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="exc-mode">Тип изменения</label>' +
@@ -1059,7 +1212,11 @@
 
     document.getElementById('exc-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if (!beginMasterAction()) {
+        return;
+      }
       var saveBtn = document.getElementById('btn-save-exc');
+      var cancelBtn = document.getElementById('btn-cancel-exc');
       var isOff = document.getElementById('exc-mode').value === 'off';
       var payload = {
         specific_date: document.getElementById('exc-date').value,
@@ -1069,18 +1226,30 @@
       };
 
       saveBtn.disabled = true;
+      if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
         var res = await window.API.masterSaveDateException(payload);
         masterState.schedules = res.schedules || [];
-        window.AppUI.closeModal();
-        renderScheduleTab();
+        endMasterAction();
+        window.AppUI.closeModal(true);
+        if (isMasterScreenActive() && masterState.activeTab === 'schedule') {
+          renderScheduleTab();
+        }
         window.AppUI.haptic.notification('success');
-        window.AppUI.showToast('Исключение сохранено');
+        if (res.conflicts && res.conflicts.length > 0) {
+          openScheduleConflictsModal(res.conflicts);
+        } else {
+          window.AppUI.showToast('Исключение сохранено');
+        }
       } catch (err) {
+        endMasterAction();
         window.AppUI.showToast('Ошибка: ' + err.message);
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Сохранить';
+        if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Сохранить';
+        }
       }
     });
   }
@@ -1176,7 +1345,7 @@
           '</div>' +
           '<p class="card__text">Безлимитные онлайн-записи, автонапоминания за 24ч и 2ч, подпись сервиса скрыта. ' + untilLine + '</p>' +
           '<div class="info-list">' +
-            '<div class="info-row"><span class="info-row__label">Онлайн-записей в этом месяце</span><span class="info-row__value">' + pu.used_this_month + ' (безлимит)</span></div>' +
+            '<div class="info-row"><span class="info-row__label">Онлайн-записей в этом месяце</span><span class="info-row__value">' + esc(pu.used_this_month) + ' (безлимит)</span></div>' +
           '</div>' +
           proBtnHtml +
         '</div>'
@@ -1199,13 +1368,13 @@
         '</div>' +
         '<div class="info-row" style="border-bottom:none;padding-bottom:0;">' +
           '<span class="info-row__label">Онлайн-записи за месяц</span>' +
-          '<span class="info-row__value">' + pu.used_this_month + ' / ' + pu.monthly_limit + '</span>' +
+          '<span class="info-row__value">' + esc(pu.used_this_month) + ' / ' + esc(pu.monthly_limit) + '</span>' +
         '</div>' +
         '<div class="progress-bar"><div class="' + fillClass + '" style="width:' + pct + '%;"></div></div>' +
         '<p class="form-hint">' +
           (pu.limit_reached
             ? 'Лимит на этот месяц исчерпан. Отменённые и ручные записи не расходуют лимит.'
-            : ('Осталось ' + pu.remaining + ' онлайн-записей в этом месяце. Отменённые и ручные записи не расходуют лимит. На экране подтверждения клиента показывается подпись сервиса.')) +
+            : ('Осталось ' + esc(pu.remaining) + ' онлайн-записей в этом месяце. Отменённые и ручные записи не расходуют лимит. На экране подтверждения клиента показывается подпись сервиса.')) +
         '</p>' +
         proBtnHtml +
       '</div>'
@@ -1254,6 +1423,9 @@
 
     document.getElementById('profile-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if (!beginMasterAction()) {
+        return;
+      }
       var saveBtn = document.getElementById('btn-save-profile');
       var payload = {
         name: document.getElementById('prof-name').value.trim(),
@@ -1264,6 +1436,7 @@
       };
 
       if (!payload.name) {
+        endMasterAction();
         window.AppUI.showToast('Укажите имя или название студии');
         return;
       }
@@ -1279,8 +1452,11 @@
       } catch (err) {
         window.AppUI.showToast('Ошибка: ' + err.message);
       } finally {
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Сохранить профиль';
+        endMasterAction();
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Сохранить профиль';
+        }
       }
     });
   }
@@ -1379,19 +1555,29 @@
 
   async function handleServiceToggle(e) {
     var checkbox = e.currentTarget;
-    var serviceId = checkbox.getAttribute('data-toggle-id');
     var nextActive = checkbox.checked;
+    if (!beginMasterAction()) {
+      checkbox.checked = !nextActive;
+      return;
+    }
+    var serviceId = checkbox.getAttribute('data-toggle-id');
     window.AppUI.haptic.impact('light');
     checkbox.disabled = true;
 
     try {
       var res = await window.API.masterToggleService(serviceId, nextActive);
       masterState.services = res.services || masterState.services;
-      renderServicesTab();
+      endMasterAction();
+      if (isMasterScreenActive() && masterState.activeTab === 'services') {
+        renderServicesTab();
+      }
       window.AppUI.showToast(nextActive ? 'Услуга включена' : 'Услуга скрыта');
     } catch (err) {
-      checkbox.checked = !nextActive;
-      checkbox.disabled = false;
+      endMasterAction();
+      if (checkbox && checkbox.isConnected) {
+        checkbox.checked = !nextActive;
+        checkbox.disabled = false;
+      }
       window.AppUI.showToast('Ошибка: ' + err.message);
     }
   }
@@ -1459,7 +1645,11 @@
 
     document.getElementById('service-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if (!beginMasterAction()) {
+        return;
+      }
       var saveBtn = document.getElementById('btn-save-service');
+      var cancelBtn = document.getElementById('btn-cancel-service');
       var payload = {
         id: isEdit ? service.id : '',
         title: document.getElementById('srv-title').value.trim(),
@@ -1469,18 +1659,26 @@
       };
 
       saveBtn.disabled = true;
+      if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
         var res = await window.API.masterSaveService(payload);
         masterState.services = res.services || [];
-        window.AppUI.closeModal();
-        renderServicesTab();
+        endMasterAction();
+        window.AppUI.closeModal(true);
+        if (isMasterScreenActive() && masterState.activeTab === 'services') {
+          renderServicesTab();
+        }
         window.AppUI.haptic.notification('success');
         window.AppUI.showToast(isEdit ? 'Услуга обновлена' : 'Услуга добавлена');
       } catch (err) {
+        endMasterAction();
         window.AppUI.showToast('Ошибка: ' + err.message);
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Сохранить';
+        if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Сохранить';
+        }
       }
     });
   }

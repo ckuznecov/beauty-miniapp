@@ -1,13 +1,16 @@
 /**
- * Okoshko TMA - Client Booking Storefront Module
+ * Okoshko TMA - Client Booking Storefront Module (v1.1.4)
  * Flow: Service -> Date & Slot -> Contact Info -> Confirmation (+ Viral Badge on Free) + My Bookings.
  */
 (function () {
-  var DAYS_AHEAD = 14;
+  var DEFAULT_DAYS_AHEAD = 14;
+  var DEFAULT_MIN_LEAD_MIN = 30;
+  var DEFAULT_CANCEL_LEAD_MIN = 60;
   var STORAGE_CONTACT_KEY = 'bb_client_contact_v1';
 
   var clientState = {
     masterId: '',
+    user: null,
     master: null,
     services: [],
     schedules: [],
@@ -15,14 +18,20 @@
     myBookings: [],
     showViralBadge: true,
     bookingLimitReached: false,
+    minLeadMin: DEFAULT_MIN_LEAD_MIN,
+    minCancelLeadMin: DEFAULT_CANCEL_LEAD_MIN,
+    daysAhead: DEFAULT_DAYS_AHEAD,
     serverToday: '',
     serverTime: '',
+    serverClockOffsetMs: 0,
     activeTab: 'book', // 'book' | 'my'
     step: 1,           // 1: service, 2: date/slot, 3: contacts, 4: confirmed
     selectedService: null,
     selectedDate: '',
     selectedTime: '',
-    lastBooking: null
+    pendingIdempotencyKey: '',
+    lastBooking: null,
+    isSubmitting: false
   };
 
   function esc(val) {
@@ -31,6 +40,19 @@
 
   function ico(name, size) {
     return window.Icons ? window.Icons.get(name, size || 16) : '';
+  }
+
+  function getLiveNow() {
+    return window.BookingUtils.getSyncedMoscowNow(
+      clientState.serverClockOffsetMs,
+      clientState.serverToday,
+      clientState.serverTime
+    );
+  }
+
+  function isClientScreenActive() {
+    var appState = window.AppUI.getState();
+    return appState && appState.role === 'client';
   }
 
   function loadSavedContact() {
@@ -51,9 +73,25 @@
   }
 
   function getActiveMyBookingsCount() {
+    var now = getLiveNow();
     return clientState.myBookings.filter(function (b) {
-      return b.status === 'confirmed' && b.date >= clientState.serverToday;
+      if (b.status !== 'confirmed') {
+        return false;
+      }
+      return window.BookingUtils.getMinutesUntilVisit(b.date, b.start_time, now) > 0;
     }).length;
+  }
+
+  function syncClockFromResponse(res) {
+    if (res && typeof res.server_now_ms === 'number' && !isNaN(res.server_now_ms)) {
+      clientState.serverClockOffsetMs = res.server_now_ms - Date.now();
+    }
+    if (res && res.server_today) {
+      clientState.serverToday = res.server_today;
+    }
+    if (res && res.server_time) {
+      clientState.serverTime = res.server_time;
+    }
   }
 
   async function init(masterId) {
@@ -65,13 +103,19 @@
     clientState.selectedService = null;
     clientState.selectedDate = '';
     clientState.selectedTime = '';
+    clientState.pendingIdempotencyKey = '';
     clientState.lastBooking = null;
+    clientState.isSubmitting = false;
 
     updateHeader();
     render();
+    return res;
   }
 
   function applyBootstrapData(res) {
+    if (res.user) {
+      clientState.user = res.user;
+    }
     clientState.master = res.master;
     clientState.services = res.services || [];
     clientState.schedules = res.schedules || [];
@@ -79,8 +123,10 @@
     clientState.myBookings = res.my_bookings || [];
     clientState.showViralBadge = typeof res.show_viral_badge === 'boolean' ? res.show_viral_badge : true;
     clientState.bookingLimitReached = Boolean(res.booking_limit_reached);
-    clientState.serverToday = res.server_today || window.BookingUtils.getMoscowNow().date;
-    clientState.serverTime = res.server_time || window.BookingUtils.getMoscowNow().time;
+    clientState.minLeadMin = typeof res.min_lead_min === 'number' ? res.min_lead_min : DEFAULT_MIN_LEAD_MIN;
+    var maxDays = Number(res.max_booking_days_ahead) || DEFAULT_DAYS_AHEAD;
+    clientState.daysAhead = Math.min(DEFAULT_DAYS_AHEAD, Math.max(1, maxDays));
+    syncClockFromResponse(res);
   }
 
   function updateHeader() {
@@ -108,6 +154,9 @@
   }
 
   function render() {
+    if (!isClientScreenActive()) {
+      return;
+    }
     updateHeader();
     var container = document.getElementById('client-content');
     var activeCount = getActiveMyBookingsCount();
@@ -132,6 +181,9 @@
 
   function bindTabEvents() {
     document.getElementById('client-tabs').addEventListener('click', function (e) {
+      if (clientState.isSubmitting || window.AppUI.isBusy()) {
+        return;
+      }
       var btn = e.target.closest('[data-ctab]');
       if (!btn) {
         return;
@@ -270,20 +322,21 @@
     var utils = window.BookingUtils;
     var srv = clientState.selectedService;
     var bufferMin = Number(clientState.master.buffer_min) || 0;
+    var liveNow = getLiveNow();
     var dates = [];
 
-    for (var i = 0; i < DAYS_AHEAD; i++) {
-      var dateStr = utils.addDays(clientState.serverToday, i);
+    for (var i = 0; i < clientState.daysAhead; i++) {
+      var dateStr = utils.addDays(liveNow.date, i);
       var slots = utils.generateFreeSlots({
         dateStr: dateStr,
         durationMin: srv.duration_min,
         bufferMin: bufferMin,
         stepMin: 30,
-        minLeadMin: 30,
+        minLeadMin: clientState.minLeadMin,
         schedules: clientState.schedules,
         bookings: clientState.bookedSlots,
-        nowDateStr: clientState.serverToday,
-        nowTimeStr: clientState.serverTime
+        nowDateStr: liveNow.date,
+        nowTimeStr: liveNow.time
       });
       dates.push({
         dateStr: dateStr,
@@ -328,7 +381,7 @@
     if (!curEntry) {
       var noScheduleHint = clientState.schedules.length === 0
         ? 'Мастер ещё не настроил рабочий график.'
-        : ('На ближайшие ' + DAYS_AHEAD + ' дней для этой услуги свободного времени нет.');
+        : ('На ближайшие ' + clientState.daysAhead + ' дней для этой услуги свободного времени нет.');
       slotsBlock =
         '<div class="empty-state">' +
           '<div class="empty-medallion">' + ico('calendar-clock', 26) + '</div>' +
@@ -367,7 +420,7 @@
     var utils = window.BookingUtils;
     var endTime = utils.minutesToTime(utils.timeToMinutes(clientState.selectedTime) + srv.duration_min);
     var saved = loadSavedContact();
-    var tgUser = window.AppUI.getState().user || {};
+    var tgUser = clientState.user || window.AppUI.getState().user || {};
     var tgName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ');
     var defaultName = saved.name || tgName || '';
     var defaultPhone = saved.phone ? utils.formatPhone(saved.phone) : '';
@@ -451,11 +504,14 @@
     }
 
     var utils = window.BookingUtils;
+    var liveNow = getLiveNow();
+
     return '<div class="service-list">' + list.map(function (b) {
       var isCancelled = b.status === 'cancelled';
       var isCompleted = b.status === 'completed';
-      var isPast = b.date < clientState.serverToday;
-      var canCancel = !isCancelled && !isCompleted && !isPast;
+      var minsUntil = utils.getMinutesUntilVisit(b.date, b.start_time, liveNow);
+      var isPast = minsUntil <= 0;
+      var canCancel = !isCancelled && !isCompleted && minsUntil >= clientState.minCancelLeadMin;
 
       var badgeHtml = '<span class="badge badge--accent">Подтверждена</span>';
       if (isCancelled) {
@@ -532,10 +588,14 @@
     var stepBtns = container.querySelectorAll('[data-goto-step]');
     for (var st = 0; st < stepBtns.length; st++) {
       stepBtns[st].addEventListener('click', function (e) {
+        if (clientState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
         var targetStep = parseInt(e.currentTarget.getAttribute('data-goto-step'), 10);
         if (targetStep >= 1 && targetStep < clientState.step) {
           window.AppUI.haptic.impact('light');
           clientState.step = targetStep;
+          clientState.pendingIdempotencyKey = '';
           if (targetStep === 1) {
             clientState.selectedTime = '';
           }
@@ -552,6 +612,9 @@
       var pickBtns = container.querySelectorAll('[data-pick-service]');
       for (var i = 0; i < pickBtns.length; i++) {
         pickBtns[i].addEventListener('click', function (e) {
+          if (clientState.isSubmitting) {
+            return;
+          }
           var id = e.currentTarget.getAttribute('data-pick-service');
           var srv = clientState.services.find(function (s) { return s.id === id; });
           if (srv) {
@@ -559,6 +622,7 @@
             clientState.selectedService = srv;
             clientState.selectedDate = '';
             clientState.selectedTime = '';
+            clientState.pendingIdempotencyKey = '';
             clientState.step = 2;
             render();
           }
@@ -571,8 +635,12 @@
       var back1 = document.getElementById('btn-back-step1');
       if (back1) {
         back1.addEventListener('click', function () {
+          if (clientState.isSubmitting) {
+            return;
+          }
           window.AppUI.haptic.impact('light');
           clientState.step = 1;
+          clientState.pendingIdempotencyKey = '';
           render();
         });
       }
@@ -580,12 +648,13 @@
       var dateBtns = container.querySelectorAll('[data-pick-date]');
       for (var d = 0; d < dateBtns.length; d++) {
         dateBtns[d].addEventListener('click', function (e) {
-          if (e.currentTarget.disabled) {
+          if (e.currentTarget.disabled || clientState.isSubmitting) {
             return;
           }
           window.AppUI.haptic.impact('light');
           clientState.selectedDate = e.currentTarget.getAttribute('data-pick-date');
           clientState.selectedTime = '';
+          clientState.pendingIdempotencyKey = '';
           render();
         });
       }
@@ -593,8 +662,12 @@
       var slotBtns = container.querySelectorAll('[data-pick-slot]');
       for (var s = 0; s < slotBtns.length; s++) {
         slotBtns[s].addEventListener('click', function (e) {
+          if (clientState.isSubmitting) {
+            return;
+          }
           window.AppUI.haptic.impact('light');
           clientState.selectedTime = e.currentTarget.getAttribute('data-pick-slot');
+          clientState.pendingIdempotencyKey = window.BookingUtils.generateUuid();
           clientState.step = 3;
           render();
         });
@@ -604,7 +677,11 @@
 
     if (clientState.step === 3) {
       document.getElementById('btn-back-step2').addEventListener('click', function () {
+        if (clientState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
         window.AppUI.haptic.impact('light');
+        clientState.pendingIdempotencyKey = '';
         clientState.step = 2;
         render();
       });
@@ -625,13 +702,40 @@
         clientState.selectedService = null;
         clientState.selectedDate = '';
         clientState.selectedTime = '';
+        clientState.pendingIdempotencyKey = '';
         render();
       });
     }
   }
 
+  function setStep3ControlsDisabled(disabled) {
+    var backBtn = document.getElementById('btn-back-step2');
+    if (backBtn) {
+      backBtn.disabled = disabled;
+    }
+    var stepBtns = document.querySelectorAll('#client-stepper [data-goto-step]');
+    for (var i = 0; i < stepBtns.length; i++) {
+      stepBtns[i].disabled = disabled;
+    }
+  }
+
+  async function refreshStorefrontSilently() {
+    try {
+      var fresh = await window.API.clientBootstrap(clientState.masterId);
+      applyBootstrapData(fresh);
+      return true;
+    } catch (refreshErr) {
+      console.warn('[Client] Refresh failed:', refreshErr.message);
+      return false;
+    }
+  }
+
   async function handleBookingSubmit(e) {
     e.preventDefault();
+    if (clientState.isSubmitting || window.AppUI.isBusy()) {
+      return;
+    }
+
     var btn = document.getElementById('btn-confirm-booking');
     var name = document.getElementById('cl-name').value.trim();
     var phone = document.getElementById('cl-phone').value.trim();
@@ -645,8 +749,16 @@
       return;
     }
 
+    if (!clientState.pendingIdempotencyKey) {
+      clientState.pendingIdempotencyKey = window.BookingUtils.generateUuid();
+    }
+
+    clientState.isSubmitting = true;
+    window.AppUI.setBusy(true);
+    setStep3ControlsDisabled(true);
     btn.disabled = true;
     btn.textContent = 'Оформляем запись…';
+
     try {
       var res = await window.API.clientCreateBooking({
         master_id: clientState.master.tg_id,
@@ -654,7 +766,10 @@
         date: clientState.selectedDate,
         start_time: clientState.selectedTime,
         client_name: name,
-        client_phone: phone
+        client_phone: phone,
+        idempotency_key: clientState.pendingIdempotencyKey,
+        expected_price: clientState.selectedService.price,
+        expected_duration_min: clientState.selectedService.duration_min
       });
 
       saveContact(name, phone);
@@ -662,45 +777,77 @@
       clientState.myBookings = res.my_bookings || clientState.myBookings;
       clientState.showViralBadge = typeof res.show_viral_badge === 'boolean' ? res.show_viral_badge : clientState.showViralBadge;
       clientState.bookingLimitReached = Boolean(res.booking_limit_reached);
-      clientState.serverToday = res.server_today || clientState.serverToday;
-      clientState.serverTime = res.server_time || clientState.serverTime;
+      syncClockFromResponse(res);
       clientState.lastBooking = res.booking;
+      clientState.pendingIdempotencyKey = '';
       clientState.step = 4;
+
+      clientState.isSubmitting = false;
+      window.AppUI.setBusy(false);
       render();
       window.AppUI.haptic.notification('success');
       window.AppUI.showToast('Запись подтверждена!');
     } catch (err) {
-      var msg = err.message || 'Не удалось создать запись';
+      var errCode = (err && err.code) || '';
+      var msg = (err && err.message) || 'Не удалось создать запись';
       window.AppUI.showToast(msg);
-      if (msg.indexOf('лимит') !== -1 || msg.indexOf('Лимит') !== -1) {
+
+      // Keep pendingIdempotencyKey on TIMEOUT/NETWORK_ERROR so a retry won't create duplicates
+      if (errCode !== 'TIMEOUT' && errCode !== 'NETWORK_ERROR') {
+        clientState.pendingIdempotencyKey = '';
+      }
+
+      if (errCode === 'LIMIT_REACHED') {
         clientState.bookingLimitReached = true;
         clientState.step = 1;
+        clientState.isSubmitting = false;
+        window.AppUI.setBusy(false);
         render();
         return;
       }
-      if (msg.indexOf('заняли') !== -1) {
-        try {
-          var fresh = await window.API.clientBootstrap(clientState.masterId);
-          applyBootstrapData(fresh);
-          clientState.selectedTime = '';
-          clientState.step = 2;
-          render();
-          return;
-        } catch (refreshErr) {
-          console.warn('[Client] Refresh failed:', refreshErr.message);
-        }
+
+      if (errCode === 'PRICE_CHANGED') {
+        await refreshStorefrontSilently();
+        clientState.selectedService = null;
+        clientState.selectedDate = '';
+        clientState.selectedTime = '';
+        clientState.step = 1;
+        clientState.isSubmitting = false;
+        window.AppUI.setBusy(false);
+        render();
+        return;
       }
-      btn.disabled = false;
-      btn.textContent = 'Подтвердить запись';
+
+      if (errCode === 'SLOT_TAKEN' || errCode === 'SLOT_PASSED' || errCode === 'INVALID_SLOT') {
+        await refreshStorefrontSilently();
+        clientState.selectedTime = '';
+        clientState.step = 2;
+        clientState.isSubmitting = false;
+        window.AppUI.setBusy(false);
+        render();
+        return;
+      }
+
+      clientState.isSubmitting = false;
+      window.AppUI.setBusy(false);
+      setStep3ControlsDisabled(false);
+      if (btn && btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = 'Подтвердить запись';
+      }
     }
   }
 
   function bindMyBookingsEvents() {
     var container = document.getElementById('client-content');
     bindAddressCopyButtons(container);
+
     var emptyBtn = document.getElementById('btn-empty-go-book');
     if (emptyBtn) {
       emptyBtn.addEventListener('click', function () {
+        if (clientState.isSubmitting) {
+          return;
+        }
         window.AppUI.haptic.impact('light');
         clientState.activeTab = 'book';
         clientState.step = 1;
@@ -711,6 +858,9 @@
     var cancelBtns = document.querySelectorAll('[data-cancel-booking]');
     for (var i = 0; i < cancelBtns.length; i++) {
       cancelBtns[i].addEventListener('click', function (e) {
+        if (clientState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
         var bookingId = e.currentTarget.getAttribute('data-cancel-booking');
         var booking = clientState.myBookings.find(function (b) { return b.id === bookingId; });
         if (booking) {
@@ -731,25 +881,57 @@
       '</div>';
 
     window.AppUI.openModal('Отмена записи', bodyHtml);
-    document.getElementById('btn-keep-booking').addEventListener('click', window.AppUI.closeModal);
+    var keepBtn = document.getElementById('btn-keep-booking');
+    keepBtn.addEventListener('click', function () {
+      window.AppUI.closeModal(false);
+    });
 
     document.getElementById('btn-do-cancel').addEventListener('click', async function (e) {
+      if (clientState.isSubmitting || window.AppUI.isBusy()) {
+        return;
+      }
       var btn = e.currentTarget;
+      clientState.isSubmitting = true;
+      window.AppUI.setBusy(true);
+      keepBtn.disabled = true;
       btn.disabled = true;
       btn.textContent = 'Отмена…';
+
       try {
         var res = await window.API.clientCancelBooking(booking.id);
         clientState.bookedSlots = res.booked_slots || clientState.bookedSlots;
         clientState.myBookings = res.my_bookings || clientState.myBookings;
         clientState.bookingLimitReached = Boolean(res.booking_limit_reached);
-        window.AppUI.closeModal();
+        syncClockFromResponse(res);
+
+        clientState.isSubmitting = false;
+        window.AppUI.setBusy(false);
+        window.AppUI.closeModal(true);
         render();
         window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Запись отменена');
       } catch (err) {
-        window.AppUI.showToast('Ошибка: ' + err.message);
-        btn.disabled = false;
-        btn.textContent = 'Отменить';
+        var errCode = (err && err.code) || '';
+        window.AppUI.showToast((err && err.message) || 'Не удалось отменить запись');
+
+        if (errCode === 'CANCEL_TOO_LATE') {
+          await refreshStorefrontSilently();
+          clientState.isSubmitting = false;
+          window.AppUI.setBusy(false);
+          window.AppUI.closeModal(true);
+          render();
+          return;
+        }
+
+        clientState.isSubmitting = false;
+        window.AppUI.setBusy(false);
+        if (keepBtn && keepBtn.isConnected) {
+          keepBtn.disabled = false;
+        }
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = 'Отменить';
+        }
       }
     });
   }

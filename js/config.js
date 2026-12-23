@@ -6,12 +6,15 @@ window.APP_CONFIG = Object.freeze({
   BOT_USERNAME: 'beautyokno_ru_bot',
   SUPPORT_USERNAME: 'ckuznecov',
   BRAND_NAME: 'Окошко',
-  APP_VERSION: '8.3.0-mvp',
+  APP_VERSION: '1.1.4',
   TIMEZONE: 'Europe/Moscow',
   REQUEST_TIMEOUT_MS: 20000,
   DEBUG_MODE: false,
   DEBUG_USERNAMES: ['ckuznecov'],
-  DEBUG_TG_IDS: [1898038424]
+  DEBUG_TG_IDS: [1898038424],
+  ERUDA_URL: 'https://cdn.jsdelivr.net/npm/eruda@3.4.1/eruda.js',
+  // Paste exact sha384-... SRI hash from jsDelivr for eruda@3.4.1/eruda.js when verified
+  ERUDA_INTEGRITY: ''
 });
 
 window.buildMasterBookingLink = function (masterTgId) {

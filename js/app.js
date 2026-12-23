@@ -1,5 +1,5 @@
 /**
- * Okoshko TMA - Application Bootstrap, Theme Sync, Haptics, Modal & Router
+ * Okoshko TMA - Application Bootstrap, Theme Sync, Haptics, Modal & Router (v1.1.4)
  */
 (function () {
   var state = {
@@ -11,7 +11,10 @@
   };
 
   var toastTimer = null;
+  var modalClearTimer = null;
   var erudaBootstrapped = false;
+  var isBootstrapping = false;
+  var isSubmitting = false;
 
   /**
    * Safe wrapper for Telegram WebApp HapticFeedback.
@@ -36,35 +39,17 @@
       } catch (err) {
         // Ignore unsupported clients
       }
-    },
-    selection: function () {
-      try {
-        var hf = state.tg && state.tg.HapticFeedback;
-        if (hf && typeof hf.selectionChanged === 'function') {
-          hf.selectionChanged();
-        }
-      } catch (err) {
-        // Ignore unsupported clients
-      }
     }
   };
 
   /**
-   * Checks whether Eruda debug console should be enabled for the current session/user.
+   * Checks developer allowlist (DEBUG_USERNAMES / DEBUG_TG_IDS) or explicit DEBUG_MODE.
+   * Public ?debug=1 trigger is intentionally disabled.
    */
   function shouldEnableDebugConsole(userObj) {
     var cfg = window.APP_CONFIG || {};
     if (cfg.DEBUG_MODE === true) {
       return true;
-    }
-
-    try {
-      var params = new URLSearchParams(window.location.search);
-      if (params.get('debug') === '1') {
-        return true;
-      }
-    } catch (err) {
-      // Ignore URLSearchParams errors
     }
 
     var tgUser = userObj || (state.tg && state.tg.initDataUnsafe ? state.tg.initDataUnsafe.user : null);
@@ -97,7 +82,7 @@
   }
 
   /**
-   * Dynamically loads and initializes Eruda console for allowed developer accounts only.
+   * Dynamically loads pinned Eruda console with crossorigin="anonymous" and optional SRI integrity.
    */
   function loadDebugConsoleIfNeeded(userObj) {
     if (erudaBootstrapped || !shouldEnableDebugConsole(userObj)) {
@@ -110,13 +95,18 @@
       return;
     }
 
+    var cfg = window.APP_CONFIG || {};
     var script = document.createElement('script');
-    script.src = 'https://cdn.jsdelivr.net/npm/eruda';
+    script.src = cfg.ERUDA_URL || 'https://cdn.jsdelivr.net/npm/eruda@3.4.1/eruda.js';
+    script.crossOrigin = 'anonymous';
+    if (cfg.ERUDA_INTEGRITY) {
+      script.integrity = cfg.ERUDA_INTEGRITY;
+    }
     script.async = true;
     script.onload = function () {
       if (window.eruda) {
         window.eruda.init();
-        console.log('[Okoshko] Eruda active, v' + (window.APP_CONFIG && window.APP_CONFIG.APP_VERSION));
+        console.log('[Okoshko] Eruda active, v' + cfg.APP_VERSION);
       }
     };
     document.head.appendChild(script);
@@ -160,11 +150,11 @@
     }
   }
 
-  function resolveStartParam(serverStartParam) {
+  function resolveStartParam() {
     var urlParams = new URLSearchParams(window.location.search);
     var fromQuery = urlParams.get('start_param') || urlParams.get('tgWebAppStartParam') || '';
     var fromTg = state.tg && state.tg.initDataUnsafe ? (state.tg.initDataUnsafe.start_param || '') : '';
-    return String(fromQuery || fromTg || serverStartParam || '').trim();
+    return String(fromQuery || fromTg || '').trim();
   }
 
   function showScreen(screenId) {
@@ -190,10 +180,32 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       toastEl.classList.remove('toast--visible');
-    }, 2600);
+    }, 2800);
+  }
+
+  /**
+   * Global busy lock during in-flight mutations: blocks nav switching and modal dismissal.
+   */
+  function setBusy(busy) {
+    isSubmitting = Boolean(busy);
+    var nav = document.getElementById('master-nav');
+    if (nav) {
+      nav.classList.toggle('bottom-nav--busy', isSubmitting);
+    }
+    var closeBtn = document.getElementById('modal-close');
+    if (closeBtn) {
+      closeBtn.disabled = isSubmitting;
+    }
+  }
+
+  function isBusy() {
+    return isSubmitting;
   }
 
   function openModal(title, bodyHtml) {
+    clearTimeout(modalClearTimer);
+    modalClearTimer = null;
+
     var backdrop = document.getElementById('modal-backdrop');
     document.getElementById('modal-title').textContent = title || '';
     document.getElementById('modal-body').innerHTML = bodyHtml || '';
@@ -202,11 +214,16 @@
     haptic.impact('light');
   }
 
-  function closeModal() {
+  function closeModal(force) {
+    if (isSubmitting && !force) {
+      return;
+    }
     var backdrop = document.getElementById('modal-backdrop');
     backdrop.classList.remove('modal-backdrop--open');
     backdrop.setAttribute('aria-hidden', 'true');
-    setTimeout(function () {
+    clearTimeout(modalClearTimer);
+    modalClearTimer = setTimeout(function () {
+      modalClearTimer = null;
       if (!backdrop.classList.contains('modal-backdrop--open')) {
         document.getElementById('modal-body').innerHTML = '';
       }
@@ -218,12 +235,10 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
-  /**
-   * Opens a Telegram link reliably on iOS, Android and Desktop WebApps.
-   */
   function openTelegramUrl(url) {
     var tg = state.tg || (window.Telegram && window.Telegram.WebApp);
     if (tg && typeof tg.openTelegramLink === 'function') {
@@ -267,6 +282,9 @@
     var nav = document.getElementById('master-nav');
     if (nav) {
       nav.addEventListener('click', function (e) {
+        if (isSubmitting) {
+          return;
+        }
         var btn = e.target.closest('.bottom-nav__item');
         if (!btn) {
           return;
@@ -282,6 +300,9 @@
     var retryBtn = document.getElementById('btn-retry');
     if (retryBtn) {
       retryBtn.addEventListener('click', function () {
+        if (isBootstrapping) {
+          return;
+        }
         haptic.impact('light');
         bootstrap();
       });
@@ -289,25 +310,44 @@
 
     var closeBtn = document.getElementById('modal-close');
     if (closeBtn) {
-      closeBtn.addEventListener('click', closeModal);
+      closeBtn.addEventListener('click', function () {
+        closeModal(false);
+      });
     }
 
     var backdrop = document.getElementById('modal-backdrop');
     if (backdrop) {
       backdrop.addEventListener('click', function (e) {
         if (e.target === backdrop) {
-          closeModal();
+          closeModal(false);
         }
       });
     }
   }
 
+  /**
+   * Fast single-request bootstrap: resolves role locally from start_param and goes
+   * straight to clientBootstrap or masterBootstrap (which both validate initData & return user).
+   */
   async function bootstrap() {
+    if (isBootstrapping) {
+      return;
+    }
+    isBootstrapping = true;
+    var retryBtn = document.getElementById('btn-retry');
+    if (retryBtn) {
+      retryBtn.disabled = true;
+    }
+
     showScreen('screen-loading');
     document.getElementById('loading-text').textContent = 'Загружаем данные…';
 
     var hasInitData = Boolean(state.tg && state.tg.initData);
     if (!hasInitData) {
+      isBootstrapping = false;
+      if (retryBtn) {
+        retryBtn.disabled = false;
+      }
       showError(
         'Откройте внутри Telegram',
         'Это приложение работает только внутри Telegram. Перейдите в @' + window.APP_CONFIG.BOT_USERNAME + ' и нажмите /start.'
@@ -316,26 +356,32 @@
     }
 
     try {
-      var authRes = await window.API.authCheck();
-      state.user = authRes.user;
-      loadDebugConsoleIfNeeded(state.user);
-      state.startParam = resolveStartParam(authRes.start_param);
-
+      state.startParam = resolveStartParam();
       var clientMatch = /^m_(\d+)$/.exec(state.startParam);
+
       if (clientMatch) {
         state.role = 'client';
         state.targetMasterId = clientMatch[1];
-        await window.ClientModule.init(state.targetMasterId);
+        var clientRes = await window.ClientModule.init(state.targetMasterId);
+        state.user = (clientRes && clientRes.user) || (state.tg.initDataUnsafe && state.tg.initDataUnsafe.user) || null;
+        loadDebugConsoleIfNeeded(state.user);
         showScreen('screen-client');
       } else {
         state.role = 'master';
         state.targetMasterId = '';
-        await window.MasterModule.init();
+        var masterRes = await window.MasterModule.init();
+        state.user = (masterRes && masterRes.user) || (state.tg.initDataUnsafe && state.tg.initDataUnsafe.user) || null;
+        loadDebugConsoleIfNeeded(state.user);
         showScreen('screen-master');
       }
     } catch (err) {
       console.error('[Bootstrap] Failed:', err);
       showError('Ошибка загрузки', err.message || 'Не удалось связаться с сервером.');
+    } finally {
+      isBootstrapping = false;
+      if (retryBtn) {
+        retryBtn.disabled = false;
+      }
     }
   }
 
@@ -346,6 +392,8 @@
     escapeHtml: escapeHtml,
     openModal: openModal,
     closeModal: closeModal,
+    setBusy: setBusy,
+    isBusy: isBusy,
     haptic: haptic,
     getState: function () {
       return state;

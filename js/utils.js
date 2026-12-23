@@ -76,6 +76,78 @@
     return pad2(h) + ':' + pad2(m);
   }
 
+
+  /**
+   * Computes current date/time in Europe/Moscow adjusted by serverClockOffsetMs.
+   */
+  function getSyncedMoscowNow(clockOffsetMs, fallbackDate, fallbackTime) {
+    var syncedMs = Date.now() + (Number(clockOffsetMs) || 0);
+    try {
+      var now = new Date(syncedMs);
+      var parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) || 'Europe/Moscow',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(now);
+
+      var map = {};
+      for (var i = 0; i < parts.length; i++) {
+        map[parts[i].type] = parts[i].value;
+      }
+      var hh = map.hour === '24' ? '00' : map.hour;
+      return {
+        date: map.year + '-' + map.month + '-' + map.day,
+        time: hh + ':' + map.minute,
+        nowMs: syncedMs
+      };
+    } catch (err) {
+      return {
+        date: fallbackDate || new Date(syncedMs).toISOString().slice(0, 10),
+        time: fallbackTime || '09:00',
+        nowMs: syncedMs
+      };
+    }
+  }
+
+  /**
+   * Returns signed minutes remaining from syncedNow { date, time } until visit (dateStr, timeStr).
+   * Positive = future visit, <= 0 = already started or passed.
+   */
+  function getMinutesUntilVisit(dateStr, timeStr, syncedNow) {
+    if (!dateStr || !timeStr || !syncedNow || !syncedNow.date || !syncedNow.time) {
+      return -1;
+    }
+    var dayDiffMs = parseIsoDate(dateStr).getTime() - parseIsoDate(syncedNow.date).getTime();
+    var dayDiffMin = Math.round(dayDiffMs / 60000);
+    return dayDiffMin + (timeToMinutes(timeStr) - timeToMinutes(syncedNow.time));
+  }
+
+  /**
+   * Generates a client-side UUID v4 string for idempotency keys.
+   */
+  function generateUuid() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      var r = Math.floor(Math.random() * 16);
+      var v = c === 'x' ? r : ((r & 0x3) | 0x8);
+      return v.toString(16);
+    });
+  }
+
+  /**
+   * Validates Telegram username to prevent malformed or unsafe URLs.
+   */
+  function sanitizeTgUsername(raw) {
+    var clean = String(raw || '').replace(/^@/, '').trim();
+    return /^[A-Za-z0-9_]{3,32}$/.test(clean) ? clean : '';
+  }
+
   function getMoscowNow(fallbackDate, fallbackTime) {
     try {
       var now = new Date();
@@ -341,6 +413,10 @@
     timeToMinutes: timeToMinutes,
     minutesToTime: minutesToTime,
     getMoscowNow: getMoscowNow,
+    getSyncedMoscowNow: getSyncedMoscowNow,
+    getMinutesUntilVisit: getMinutesUntilVisit,
+    generateUuid: generateUuid,
+    sanitizeTgUsername: sanitizeTgUsername,
     addDays: addDays,
     getIsoDayOfWeek: getIsoDayOfWeek,
     formatShortDate: formatShortDate,
