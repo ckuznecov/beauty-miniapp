@@ -2015,3 +2015,28 @@ body {
   font-size: 12.5px;
   color: var(--hint);
 }
+
+/* ==========================================================================
+   Release v1.2.0 — Master Timezone Hint Pill
+   ========================================================================== */
+
+.tz-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  margin-bottom: 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--hint);
+  background: var(--surface-input);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.tz-hint--accent {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}

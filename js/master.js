@@ -36,11 +36,18 @@
     return window.Icons ? window.Icons.get(name, size || 16) : '';
   }
 
+  function getMasterTimezone() {
+    return (masterState.master && masterState.master.timezone) ||
+      (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) ||
+      'Europe/Moscow';
+  }
+
   function getLiveNow() {
     return window.BookingUtils.getSyncedMoscowNow(
       masterState.serverClockOffsetMs,
       masterState.serverToday,
-      masterState.serverTime
+      masterState.serverTime,
+      getMasterTimezone()
     );
   }
 
@@ -104,8 +111,9 @@
     masterState.bookings = data.bookings || [];
     masterState.bookedSlots = data.booked_slots || [];
     masterState.clientNotes = data.client_notes || {};
-    masterState.serverToday = data.server_today || window.BookingUtils.getMoscowNow().date;
-    masterState.serverTime = data.server_time || window.BookingUtils.getMoscowNow().time;
+    var masterTz = getMasterTimezone();
+    masterState.serverToday = data.server_today || window.BookingUtils.getMoscowNow('', '', masterTz).date;
+    masterState.serverTime = data.server_time || window.BookingUtils.getMoscowNow('', '', masterTz).time;
     syncMasterClock(data);
     masterState.isSubmitting = false;
     masterState.planUsage = data.plan_usage || null;
@@ -1271,6 +1279,13 @@
       return '<option value="' + min + '"' + selected + '>' + label + '</option>';
     }).join('');
 
+    var curTz = getMasterTimezone();
+    var tzList = (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE_OPTIONS) || [];
+    var timezoneOptionsHtml = tzList.map(function (item) {
+      var selected = item.value === curTz ? ' selected' : '';
+      return '<option value="' + esc(item.value) + '"' + selected + '>' + esc(item.label) + '</option>';
+    }).join('');
+
     var container = document.getElementById('master-content');
     container.innerHTML =
       '<div class="card">' +
@@ -1312,6 +1327,11 @@
           '<label class="form-label" for="prof-buffer">Перерыв между клиентами</label>' +
           '<select class="select" id="prof-buffer">' + bufferOptionsHtml + '</select>' +
           '<span class="form-hint">Автоматически добавляется к длительности услуги при расчёте свободных окон.</span>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="prof-timezone">Часовой пояс</label>' +
+          '<select class="select" id="prof-timezone">' + timezoneOptionsHtml + '</select>' +
+          '<span class="form-hint">В этом времени показываются слоты клиентам и приходят автонапоминания за 24ч и 2ч.</span>' +
         '</div>' +
         '<button type="submit" class="btn btn--primary" id="btn-save-profile">Сохранить профиль</button>' +
       '</form>' +
@@ -1432,7 +1452,8 @@
         specialty: document.getElementById('prof-specialty').value.trim(),
         address: document.getElementById('prof-address').value.trim(),
         note_for_clients: document.getElementById('prof-note').value.trim(),
-        buffer_min: parseInt(document.getElementById('prof-buffer').value, 10)
+        buffer_min: parseInt(document.getElementById('prof-buffer').value, 10),
+        timezone: document.getElementById('prof-timezone').value
       };
 
       if (!payload.name) {
@@ -1446,6 +1467,7 @@
       try {
         var res = await window.API.masterSaveProfile(payload);
         masterState.master = res.master;
+        syncMasterClock(res);
         updateHeader();
         window.AppUI.haptic.notification('success');
         window.AppUI.showToast('Профиль сохранён');

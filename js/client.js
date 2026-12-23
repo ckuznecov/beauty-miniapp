@@ -42,11 +42,26 @@
     return window.Icons ? window.Icons.get(name, size || 16) : '';
   }
 
+  function getMasterTimezone() {
+    return (clientState.master && clientState.master.timezone) ||
+      (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) ||
+      'Europe/Moscow';
+  }
+
+  function getDeviceTimezone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch (err) {
+      return '';
+    }
+  }
+
   function getLiveNow() {
     return window.BookingUtils.getSyncedMoscowNow(
       clientState.serverClockOffsetMs,
       clientState.serverToday,
-      clientState.serverTime
+      clientState.serverTime,
+      getMasterTimezone()
     );
   }
 
@@ -333,6 +348,7 @@
         bufferMin: bufferMin,
         stepMin: 30,
         minLeadMin: clientState.minLeadMin,
+        timeZone: getMasterTimezone(),
         schedules: clientState.schedules,
         bookings: clientState.bookedSlots,
         nowDateStr: liveNow.date,
@@ -399,6 +415,17 @@
         '</div>';
     }
 
+    var masterTz = getMasterTimezone();
+    var tzMeta = window.getTimezoneMeta(masterTz);
+    var deviceTz = getDeviceTimezone();
+    var tzDiffers = Boolean(deviceTz && deviceTz !== masterTz);
+    var tzHintHtml = (tzDiffers || masterTz !== 'Europe/Moscow')
+      ? '<div class="tz-hint' + (tzDiffers ? ' tz-hint--accent' : '') + '">' +
+          ico('clock', 13) +
+          '<span>Время мастера: ' + esc(tzMeta.shortLabel) + ' (' + esc(tzMeta.utc) + ')</span>' +
+        '</div>'
+      : '';
+
     return (
       renderStepperHtml() +
       '<div class="card">' +
@@ -409,6 +436,7 @@
           '</div>' +
           '<button type="button" class="btn btn--secondary btn--sm" id="btn-back-step1">Изменить</button>' +
         '</div>' +
+        tzHintHtml +
         '<div class="date-strip">' + pillsHtml + '</div>' +
         slotsBlock +
       '</div>'
@@ -435,7 +463,7 @@
         '<div class="info-list">' +
           '<div class="info-row"><span class="info-row__label">Услуга</span><span class="info-row__value">' + esc(srv.title) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Дата</span><span class="info-row__value">' + esc(utils.formatShortDate(clientState.selectedDate)) + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Время</span><span class="info-row__value">' + esc(clientState.selectedTime + ' – ' + endTime) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Время</span><span class="info-row__value">' + esc(clientState.selectedTime + ' – ' + endTime + (getMasterTimezone() !== 'Europe/Moscow' ? (' (' + window.getTimezoneMeta(getMasterTimezone()).utc + ')') : '')) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Стоимость</span><span class="info-row__value">' + esc(utils.formatPrice(srv.price)) + '</span></div>' +
         '</div>' +
       '</div>' +
@@ -470,7 +498,7 @@
           '<div class="info-row"><span class="info-row__label">Мастер</span><span class="info-row__value">' + esc(m.name) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Услуга</span><span class="info-row__value">' + esc(b.service_title) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Дата</span><span class="info-row__value">' + esc(utils.formatShortDate(b.date)) + '</span></div>' +
-          '<div class="info-row"><span class="info-row__label">Время</span><span class="info-row__value">' + esc(b.start_time + ' – ' + b.end_time) + '</span></div>' +
+          '<div class="info-row"><span class="info-row__label">Время</span><span class="info-row__value">' + esc(b.start_time + ' – ' + b.end_time + (getMasterTimezone() !== 'Europe/Moscow' ? (' (' + window.getTimezoneMeta(getMasterTimezone()).utc + ')') : '')) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Стоимость</span><span class="info-row__value">' + esc(utils.formatPrice(b.price)) + '</span></div>' +
           (m.address ? '<div class="info-row"><span class="info-row__label">Адрес</span><span class="info-row__value">' + esc(m.address) + '</span></div>' : '') +
         '</div>' +

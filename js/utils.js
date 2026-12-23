@@ -78,14 +78,16 @@
 
 
   /**
-   * Computes current date/time in Europe/Moscow adjusted by serverClockOffsetMs.
+   * Computes current date/time in the given IANA timezone (default Europe/Moscow)
+   * adjusted by serverClockOffsetMs.
    */
-  function getSyncedMoscowNow(clockOffsetMs, fallbackDate, fallbackTime) {
+  function getSyncedMoscowNow(clockOffsetMs, fallbackDate, fallbackTime, timeZone) {
     var syncedMs = Date.now() + (Number(clockOffsetMs) || 0);
+    var tz = timeZone || (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) || 'Europe/Moscow';
     try {
       var now = new Date(syncedMs);
       var parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) || 'Europe/Moscow',
+        timeZone: tz,
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -148,11 +150,12 @@
     return /^[A-Za-z0-9_]{3,32}$/.test(clean) ? clean : '';
   }
 
-  function getMoscowNow(fallbackDate, fallbackTime) {
+  function getMoscowNow(fallbackDate, fallbackTime, timeZone) {
+    var tz = timeZone || (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) || 'Europe/Moscow';
     try {
       var now = new Date();
       var parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) || 'Europe/Moscow',
+        timeZone: tz,
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -302,7 +305,7 @@
       return [];
     }
 
-    var now = getMoscowNow(opts.nowDateStr, opts.nowTimeStr);
+    var now = getMoscowNow(opts.nowDateStr, opts.nowTimeStr, opts.timeZone);
     var nowDate = opts.nowDateStr || now.date;
     var nowTime = opts.nowTimeStr || now.time;
 
@@ -350,7 +353,8 @@
     var stepMin = opts.stepMin || 60;
     var durationMin = service ? Number(service.duration_min) : 60;
     var bufferMin = Number(master.buffer_min) || 0;
-    var now = getMoscowNow(opts.serverToday, opts.serverTime);
+    var masterTz = master.timezone || (window.APP_CONFIG && window.APP_CONFIG.TIMEZONE) || 'Europe/Moscow';
+    var now = getMoscowNow(opts.serverToday, opts.serverTime, masterTz);
     var todayStr = opts.serverToday || now.date;
     var nowTime = opts.serverTime || now.time;
 
@@ -364,6 +368,10 @@
     if (service && service.title) {
       lines.push('Услуга: ' + service.title + ' (' + durationMin + ' мин)');
     }
+    if (masterTz !== 'Europe/Moscow' && typeof window.getTimezoneMeta === 'function') {
+      var tzMeta = window.getTimezoneMeta(masterTz);
+      lines.push('🕒 Время: ' + tzMeta.shortLabel + ' (' + tzMeta.utc + ')');
+    }
     lines.push('');
 
     var daysWithSlots = 0;
@@ -374,6 +382,7 @@
         durationMin: durationMin,
         bufferMin: bufferMin,
         stepMin: stepMin,
+        timeZone: masterTz,
         schedules: opts.schedules,
         bookings: opts.bookings,
         nowDateStr: todayStr,
