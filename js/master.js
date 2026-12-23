@@ -249,7 +249,7 @@
     var noteKey = getClientNoteKey(b);
     var noteObj = masterState.clientNotes[noteKey];
     var noteHtml = noteObj && noteObj.note
-      ? '<div class="client-note-box">' + ico('file-text', 15) + '<span>' + esc(noteObj.note) + '</span></div>'
+      ? '<div class="client-note-box client-note-box--compact">' + ico('file-text', 14) + '<span>' + esc(noteObj.note) + '</span></div>'
       : '';
 
     var contactParts = [
@@ -261,46 +261,36 @@
       );
     }
     if (b.client_phone) {
-      var cleanTel = String(b.client_phone).replace(/[^\d+]/g, '');
+      var telHref = utils.formatTelHref(b.client_phone);
+      var displayPhone = utils.formatPhone(b.client_phone);
       contactParts.push(
-        '<a href="tel:' + esc(cleanTel) + '" class="inline-link">' + ico('phone', 14) + '<span>' + esc(b.client_phone) + '</span></a>'
+        '<a href="' + esc(telHref) + '" class="inline-link" data-stop-card="1">' + ico('phone', 13) + '<span>' + esc(displayPhone) + '</span></a>'
       );
     }
     if (!b.client_tg_id) {
       contactParts.push('<span class="badge badge--muted">Вручную</span>');
     }
 
-    var actionBtns = [
-      '<button type="button" class="btn btn--secondary btn--sm" data-note-booking="' + esc(b.id) + '">' + ico('file-text', 14) + '<span>Заметка</span></button>'
-    ];
-
-    if (status === 'confirmed') {
-      actionBtns.push('<button type="button" class="btn btn--soft-accent btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="completed">' + ico('check', 14) + '<span>Завершить</span></button>');
-      actionBtns.push('<button type="button" class="btn btn--danger btn--sm" data-cancel-master="' + esc(b.id) + '">' + ico('x', 14) + '<span>Отменить</span></button>');
-    } else if (status === 'cancelled' && b.date >= masterState.serverToday) {
-      actionBtns.push('<button type="button" class="btn btn--soft-accent btn--sm" data-status-id="' + esc(b.id) + '" data-next-status="confirmed">' + ico('rotate-ccw', 14) + '<span>Вернуть</span></button>');
-    }
-
     var reminderHtml = b.client_tg_id && status === 'confirmed' && b.date >= masterState.serverToday
-      ? '<div class="reminder-tags">' +
+      ? '<div class="booking-card__footer-meta">' +
           '<span class="reminder-tag' + (b.reminded_24h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_24h ? 'check' : 'clock', 12) + '<span>24ч</span></span>' +
           '<span class="reminder-tag' + (b.reminded_2h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_2h ? 'check' : 'clock', 12) + '<span>2ч</span></span>' +
         '</div>'
       : '';
 
     return (
-      '<article class="booking-card' + (status === 'cancelled' ? ' booking-card--muted' : '') + '">' +
-        '<div class="booking-card__top">' +
-          '<div>' +
-            '<div class="booking-card__time">' + esc(dateLabel) + ' · ' + esc(b.start_time + '–' + b.end_time) + '</div>' +
-            '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(formatPrice(b.price)) + '</h3>' +
+      '<article class="booking-card booking-card--compact' + (status === 'cancelled' ? ' booking-card--muted' : '') + '" data-open-booking="' + esc(b.id) + '">' +
+        '<div class="booking-card__head">' +
+          '<div class="booking-card__time">' + esc(dateLabel) + ' · ' + esc(b.start_time + '–' + b.end_time) + '</div>' +
+          '<div class="booking-card__head-right">' +
+            badgeHtml +
+            '<button type="button" class="booking-card__more-btn" data-open-booking-btn="' + esc(b.id) + '" aria-label="Действия">' + ico('more-horizontal', 16) + '</button>' +
           '</div>' +
-          badgeHtml +
         '</div>' +
+        '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(formatPrice(b.price)) + '</h3>' +
         '<div class="booking-card__client">' + contactParts.join('') + '</div>' +
         reminderHtml +
         noteHtml +
-        '<div class="booking-actions">' + actionBtns.join('') + '</div>' +
       '</article>'
     );
   }
@@ -358,39 +348,167 @@
       tgLinks[t].addEventListener('click', function (e) {
         var username = e.currentTarget.getAttribute('data-tg-user');
         e.preventDefault();
+        e.stopPropagation();
+        window.AppUI.haptic.impact('light');
         window.AppUI.openTelegramUrl('https://t.me/' + username);
       });
     }
 
-    var noteBtns = container.querySelectorAll('[data-note-booking]');
-    for (var n = 0; n < noteBtns.length; n++) {
-      noteBtns[n].addEventListener('click', function (e) {
-        var id = e.currentTarget.getAttribute('data-note-booking');
+    var telLinks = container.querySelectorAll('[data-stop-card]');
+    for (var p = 0; p < telLinks.length; p++) {
+      telLinks[p].addEventListener('click', function (e) {
+        e.stopPropagation();
+      });
+    }
+
+    var moreBtns = container.querySelectorAll('[data-open-booking-btn]');
+    for (var m = 0; m < moreBtns.length; m++) {
+      moreBtns[m].addEventListener('click', function (e) {
+        e.stopPropagation();
+        var id = e.currentTarget.getAttribute('data-open-booking-btn');
         var b = masterState.bookings.find(function (item) { return item.id === id; });
         if (b) {
-          openClientNoteModal(b);
+          openBookingActionsModal(b);
         }
       });
     }
 
-    var statusBtns = container.querySelectorAll('[data-status-id]');
-    for (var s = 0; s < statusBtns.length; s++) {
-      statusBtns[s].addEventListener('click', async function (e) {
-        var btn = e.currentTarget;
-        var id = btn.getAttribute('data-status-id');
-        var nextStatus = btn.getAttribute('data-next-status');
-        await applyMasterBookingStatus(id, nextStatus, btn);
+    var cards = container.querySelectorAll('[data-open-booking]');
+    for (var c = 0; c < cards.length; c++) {
+      cards[c].addEventListener('click', function (e) {
+        if (e.target.closest('a')) {
+          return;
+        }
+        var id = e.currentTarget.getAttribute('data-open-booking');
+        var b = masterState.bookings.find(function (item) { return item.id === id; });
+        if (b) {
+          openBookingActionsModal(b);
+        }
+      });
+    }
+  }
+
+  function openBookingActionsModal(booking) {
+    var utils = window.BookingUtils;
+    var status = String(booking.status || 'confirmed').toLowerCase();
+    var isToday = booking.date === masterState.serverToday;
+    var dateLabel = isToday ? 'Сегодня' : utils.formatShortDate(booking.date);
+    var noteKey = getClientNoteKey(booking);
+    var noteObj = masterState.clientNotes[noteKey];
+    var displayPhone = booking.client_phone ? utils.formatPhone(booking.client_phone) : '';
+    var telHref = booking.client_phone ? utils.formatTelHref(booking.client_phone) : '';
+
+    var summaryClient = [esc(booking.client_name || 'Клиент')];
+    if (booking.client_username) {
+      summaryClient.push('@' + esc(booking.client_username));
+    }
+    if (displayPhone) {
+      summaryClient.push(esc(displayPhone));
+    }
+
+    var notePreviewHtml = noteObj && noteObj.note
+      ? '<div class="client-note-box client-note-box--compact" style="margin-top:4px;">' + ico('file-text', 14) + '<span>' + esc(noteObj.note) + '</span></div>'
+      : '';
+
+    var actionsHtml = [];
+
+    actionsHtml.push(
+      '<button type="button" class="action-item" id="act-note">' +
+        '<span class="action-item__icon">' + ico('file-text', 18) + '</span>' +
+        '<span>' + (noteObj ? 'Изменить заметку' : 'Заметка о клиенте') + '</span>' +
+      '</button>'
+    );
+
+    if (status === 'confirmed') {
+      actionsHtml.push(
+        '<button type="button" class="action-item action-item--accent" id="act-complete">' +
+          '<span class="action-item__icon">' + ico('check', 18) + '</span>' +
+          '<span>Завершить визит</span>' +
+        '</button>'
+      );
+    } else if (status === 'cancelled' && booking.date >= masterState.serverToday) {
+      actionsHtml.push(
+        '<button type="button" class="action-item action-item--accent" id="act-restore">' +
+          '<span class="action-item__icon">' + ico('rotate-ccw', 18) + '</span>' +
+          '<span>Восстановить запись</span>' +
+        '</button>'
+      );
+    }
+
+    if (booking.client_username) {
+      actionsHtml.push(
+        '<button type="button" class="action-item" id="act-tg-msg">' +
+          '<span class="action-item__icon">' + ico('message-circle', 18) + '</span>' +
+          '<span>Написать клиенту</span>' +
+          '<span class="action-item__sub">@' + esc(booking.client_username) + '</span>' +
+        '</button>'
+      );
+    }
+
+    if (telHref) {
+      actionsHtml.push(
+        '<a href="' + esc(telHref) + '" class="action-item">' +
+          '<span class="action-item__icon">' + ico('phone', 18) + '</span>' +
+          '<span>Позвонить</span>' +
+          '<span class="action-item__sub">' + esc(displayPhone) + '</span>' +
+        '</a>'
+      );
+    }
+
+    if (status === 'confirmed') {
+      actionsHtml.push('<div class="action-divider"></div>');
+      actionsHtml.push(
+        '<button type="button" class="action-item action-item--danger" id="act-cancel">' +
+          '<span class="action-item__icon">' + ico('x', 18) + '</span>' +
+          '<span>Отменить запись</span>' +
+        '</button>'
+      );
+    }
+
+    var bodyHtml =
+      '<div class="action-sheet-summary">' +
+        '<div class="action-sheet-summary__time">' + esc(dateLabel) + ' · ' + esc(booking.start_time + '–' + booking.end_time) + '</div>' +
+        '<div class="action-sheet-summary__title">' + esc(booking.service_title) + ' · ' + esc(formatPrice(booking.price)) + '</div>' +
+        '<div class="action-sheet-summary__client">' + summaryClient.map(function (s) { return '<span>' + s + '</span>'; }).join('') + '</div>' +
+        notePreviewHtml +
+      '</div>' +
+      '<div class="action-list">' + actionsHtml.join('') + '</div>';
+
+    window.AppUI.openModal('Управление записью', bodyHtml);
+
+    var noteBtn = document.getElementById('act-note');
+    if (noteBtn) {
+      noteBtn.addEventListener('click', function () {
+        openClientNoteModal(booking);
       });
     }
 
-    var cancelBtns = container.querySelectorAll('[data-cancel-master]');
-    for (var c = 0; c < cancelBtns.length; c++) {
-      cancelBtns[c].addEventListener('click', function (e) {
-        var id = e.currentTarget.getAttribute('data-cancel-master');
-        var b = masterState.bookings.find(function (item) { return item.id === id; });
-        if (b) {
-          openMasterCancelModal(b);
-        }
+    var completeBtn = document.getElementById('act-complete');
+    if (completeBtn) {
+      completeBtn.addEventListener('click', function (e) {
+        applyMasterBookingStatus(booking.id, 'completed', e.currentTarget);
+      });
+    }
+
+    var restoreBtn = document.getElementById('act-restore');
+    if (restoreBtn) {
+      restoreBtn.addEventListener('click', function (e) {
+        applyMasterBookingStatus(booking.id, 'confirmed', e.currentTarget);
+      });
+    }
+
+    var tgBtn = document.getElementById('act-tg-msg');
+    if (tgBtn) {
+      tgBtn.addEventListener('click', function () {
+        window.AppUI.haptic.impact('light');
+        window.AppUI.openTelegramUrl('https://t.me/' + booking.client_username);
+      });
+    }
+
+    var cancelBtn = document.getElementById('act-cancel');
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', function () {
+        openMasterCancelModal(booking);
       });
     }
   }

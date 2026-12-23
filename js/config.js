@@ -6,7 +6,7 @@ window.APP_CONFIG = Object.freeze({
   BOT_USERNAME: 'beautyokno_ru_bot',
   SUPPORT_USERNAME: 'ckuznecov',
   BRAND_NAME: 'Окошко',
-  APP_VERSION: '8.1.0-mvp',
+  APP_VERSION: '8.2.0-mvp',
   TIMEZONE: 'Europe/Moscow',
   REQUEST_TIMEOUT_MS: 20000,
   DEBUG_MODE: false,

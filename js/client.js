@@ -85,16 +85,15 @@
 
   function updateHeader() {
     var m = clientState.master || {};
-    document.getElementById('client-header-title').textContent = m.name || 'Онлайн-запись';
-    var subParts = [];
-    if (m.specialty) {
-      subParts.push(m.specialty);
+    var displayName = String(m.name || 'Онлайн-запись').trim();
+    document.getElementById('client-header-title').textContent = displayName;
+    document.getElementById('client-header-sub').textContent = m.specialty ? m.specialty : 'Онлайн-запись';
+
+    var avatarEl = document.getElementById('client-header-avatar');
+    if (avatarEl) {
+      var initial = displayName ? displayName.charAt(0).toUpperCase() : 'О';
+      avatarEl.textContent = initial;
     }
-    if (m.address) {
-      subParts.push(m.address);
-    }
-    document.getElementById('client-header-sub').textContent =
-      subParts.length > 0 ? subParts.join(' · ') : 'Выберите услугу и удобное время';
 
     var badgeEl = document.getElementById('client-header-badge');
     if (badgeEl) {
@@ -153,10 +152,16 @@
     return (
       '<div class="card">' +
         (m.address
-          ? '<div class="meta-line"><span class="meta-line__icon">' + ico('map-pin', 15) + '</span><span class="meta-line__text">' + esc(m.address) + '</span></div>'
+          ? '<button type="button" class="address-copy-btn" data-copy-address="1">' +
+              '<span class="address-copy-btn__left">' +
+                '<span class="meta-line__icon">' + ico('map-pin', 15) + '</span>' +
+                '<span class="meta-line__text">' + esc(m.address) + '</span>' +
+              '</span>' +
+              '<span class="address-copy-btn__copy">' + ico('copy', 15) + '</span>' +
+            '</button>'
           : '') +
         (m.note_for_clients
-          ? '<div class="meta-line"><span class="meta-line__icon">' + ico('file-text', 15) + '</span><span>' + esc(m.note_for_clients) + '</span></div>'
+          ? '<div class="meta-line"' + (m.address ? ' style="margin-top:8px;"' : '') + '><span class="meta-line__icon">' + ico('file-text', 15) + '</span><span>' + esc(m.note_for_clients) + '</span></div>'
           : '') +
       '</div>'
     );
@@ -167,20 +172,25 @@
       return '';
     }
     var steps = [
-      { n: 1, label: '1. Услуга' },
-      { n: 2, label: '2. Время' },
-      { n: 3, label: '3. Контакты' }
+      { n: 1, title: 'Услуга' },
+      { n: 2, title: 'Время' },
+      { n: 3, title: 'Контакты' }
     ];
     return (
-      '<div class="stepper">' +
+      '<div class="stepper" id="client-stepper">' +
         steps.map(function (s) {
-          var cls = 'stepper__item';
-          if (clientState.step === s.n) {
-            cls += ' stepper__item--active';
-          } else if (clientState.step > s.n) {
-            cls += ' stepper__item--done';
+          if (clientState.step > s.n) {
+            return (
+              '<button type="button" class="stepper__item stepper__item--done" data-goto-step="' + s.n + '">' +
+                ico('check', 13) +
+                '<span>' + s.title + '</span>' +
+              '</button>'
+            );
           }
-          return '<div class="' + cls + '">' + s.label + '</div>';
+          if (clientState.step === s.n) {
+            return '<div class="stepper__item stepper__item--active">' + s.n + '. ' + s.title + '</div>';
+          }
+          return '<div class="stepper__item stepper__item--future">' + s.n + '. ' + s.title + '</div>';
         }).join('') +
       '</div>'
     );
@@ -360,7 +370,7 @@
     var tgUser = window.AppUI.getState().user || {};
     var tgName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ');
     var defaultName = saved.name || tgName || '';
-    var defaultPhone = saved.phone || '';
+    var defaultPhone = saved.phone ? utils.formatPhone(saved.phone) : '';
 
     return (
       renderStepperHtml() +
@@ -456,17 +466,34 @@
         badgeHtml = '<span class="badge badge--muted">Прошла</span>';
       }
 
+      var masterAddress = clientState.master && clientState.master.address ? clientState.master.address : '';
+      var addressHtml = masterAddress
+        ? '<button type="button" class="address-copy-btn booking-card__address" data-copy-address="1">' +
+            '<span class="address-copy-btn__left">' +
+              ico('map-pin', 14) +
+              '<span>' + esc(masterAddress) + '</span>' +
+            '</span>' +
+            '<span class="address-copy-btn__copy">' + ico('copy', 14) + '</span>' +
+          '</button>'
+        : '';
+
       return (
         '<article class="booking-card' + (isCancelled || isPast ? ' booking-card--muted' : '') + '">' +
           '<div class="booking-card__top">' +
             '<div>' +
               '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(utils.formatPrice(b.price)) + '</h3>' +
-              '<div class="booking-card__meta">' + ico('calendar', 14) + '<span>' + esc(utils.formatShortDate(b.date)) + '</span>' + ico('clock', 14) + '<span>' + esc(b.start_time + ' – ' + b.end_time) + '</span></div>' +
+              '<div class="booking-card__meta-row">' +
+                '<span class="meta-token">' + ico('calendar', 14) + '<span>' + esc(utils.formatShortDate(b.date)) + '</span></span>' +
+                '<span class="meta-token">' + ico('clock', 14) + '<span>' + esc(b.start_time + '–' + b.end_time) + '</span></span>' +
+              '</div>' +
             '</div>' +
             badgeHtml +
           '</div>' +
+          addressHtml +
           (canCancel
-            ? '<button type="button" class="btn btn--danger btn--sm" data-cancel-booking="' + esc(b.id) + '" style="align-self:flex-end;">' + ico('x', 14) + '<span>Отменить</span></button>'
+            ? '<div class="booking-card__footer">' +
+                '<button type="button" class="btn btn--danger-outline" data-cancel-booking="' + esc(b.id) + '">Отменить</button>' +
+              '</div>'
             : '') +
         '</article>'
       );
@@ -487,9 +514,37 @@
     });
   }
 
+  function bindAddressCopyButtons(container) {
+    var addrBtns = container.querySelectorAll('[data-copy-address]');
+    for (var i = 0; i < addrBtns.length; i++) {
+      addrBtns[i].addEventListener('click', function () {
+        var addr = clientState.master && clientState.master.address;
+        if (addr) {
+          window.AppUI.copyText(addr, 'Адрес скопирован');
+        }
+      });
+    }
+  }
+
   function bindWizardEvents() {
     var container = document.getElementById('client-content');
     bindViralLink();
+    bindAddressCopyButtons(container);
+
+    var stepBtns = container.querySelectorAll('[data-goto-step]');
+    for (var st = 0; st < stepBtns.length; st++) {
+      stepBtns[st].addEventListener('click', function (e) {
+        var targetStep = parseInt(e.currentTarget.getAttribute('data-goto-step'), 10);
+        if (targetStep >= 1 && targetStep < clientState.step) {
+          window.AppUI.haptic.impact('light');
+          clientState.step = targetStep;
+          if (targetStep === 1) {
+            clientState.selectedTime = '';
+          }
+          render();
+        }
+      });
+    }
 
     if (clientState.bookingLimitReached && clientState.step !== 4) {
       return;
@@ -643,6 +698,8 @@
   }
 
   function bindMyBookingsEvents() {
+    var container = document.getElementById('client-content');
+    bindAddressCopyButtons(container);
     var emptyBtn = document.getElementById('btn-empty-go-book');
     if (emptyBtn) {
       emptyBtn.addEventListener('click', function () {

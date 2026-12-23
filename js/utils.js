@@ -25,6 +25,43 @@
     return Number(price || 0).toLocaleString('ru-RU') + ' ₽';
   }
 
+  /**
+   * Formats Russian phone numbers (10 digits or 11 starting with 7/8) as "+7 (999) 995-99-55".
+   */
+  function formatPhone(raw) {
+    var str = String(raw || '').trim();
+    if (!str) {
+      return '';
+    }
+    var digits = str.replace(/\D/g, '');
+    if (digits.length === 11 && (digits[0] === '7' || digits[0] === '8')) {
+      var d11 = digits.slice(1);
+      return '+7 (' + d11.slice(0, 3) + ') ' + d11.slice(3, 6) + '-' + d11.slice(6, 8) + '-' + d11.slice(8, 10);
+    }
+    if (digits.length === 10) {
+      return '+7 (' + digits.slice(0, 3) + ') ' + digits.slice(3, 6) + '-' + digits.slice(6, 8) + '-' + digits.slice(8, 10);
+    }
+    return str;
+  }
+
+  /**
+   * Builds a safe tel: href with leading "+" even when Sheets strips it.
+   */
+  function formatTelHref(raw) {
+    var digits = String(raw || '').replace(/\D/g, '');
+    if (!digits) {
+      return '';
+    }
+    if (digits.length === 11 && (digits[0] === '7' || digits[0] === '8')) {
+      return 'tel:+7' + digits.slice(1);
+    }
+    if (digits.length === 10) {
+      return 'tel:+7' + digits;
+    }
+    return 'tel:+' + digits;
+  }
+
+
   function timeToMinutes(timeStr) {
     if (!timeStr) {
       return 0;
@@ -299,6 +336,8 @@
     WEEKDAYS_SHORT: WEEKDAYS_SHORT,
     WEEKDAYS_FULL: WEEKDAYS_FULL,
     formatPrice: formatPrice,
+    formatPhone: formatPhone,
+    formatTelHref: formatTelHref,
     timeToMinutes: timeToMinutes,
     minutesToTime: minutesToTime,
     getMoscowNow: getMoscowNow,

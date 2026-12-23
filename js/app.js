@@ -233,12 +233,13 @@
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
-  async function copyText(text) {
+  async function copyText(text, customToast) {
+    var okMsg = customToast || 'Скопировано в буфер обмена';
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
         haptic.notification('success');
-        showToast('Скопировано в буфер обмена');
+        showToast(okMsg);
         return;
       }
     } catch (err) {
@@ -255,7 +256,7 @@
     try {
       document.execCommand('copy');
       haptic.notification('success');
-      showToast('Скопировано в буфер обмена');
+      showToast(okMsg);
     } catch (err) {
       showToast('Не удалось скопировать');
     }
