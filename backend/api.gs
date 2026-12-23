@@ -1,16 +1,18 @@
 /**
  * BeautyBooking TMA (Окошко) - HTTP Entrypoints, Security & API Router
- * Release v1.1.2:
- *  - Webhook update_id deduplication via CacheService (600s TTL)
- *  - Constant-time WEBHOOK_SECRET verification on incoming Telegram webhooks
- *  - SemVer 1.1.2
+ * Release v1.1.3:
+ *  - Single bookings sheet read per request + 30-day master history window
+ *  - Machine-readable error_code contract & safe INTERNAL_ERROR masking
+ *  - Minimized client response (no plan_usage leak), added user / server_now_ms / min_lead_min
+ *  - Schedule conflict warnings on weekly & exception updates
+ *  - Removed unused ping action; SemVer 1.1.3
  */
 
 function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.1.2',
+    version: '1.1.3',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -20,10 +22,15 @@ function doPost(e) {
   try {
     var rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '';
     if (!rawBody) {
-      return jsonResponse({ ok: false, error: 'Empty request body' });
+      return jsonResponse({ ok: false, error_code: 'VALIDATION_ERROR', error: 'Пустое тело запроса' });
     }
 
-    var payload = JSON.parse(rawBody);
+    var payload;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch (parseErr) {
+      return jsonResponse({ ok: false, error_code: 'VALIDATION_ERROR', error: 'Некорректный формат запроса' });
+    }
 
     // Telegram Webhook detection (verifies WEBHOOK_SECRET & returns HtmlService to avoid 302 retries)
     if (typeof payload.update_id !== 'undefined') {
@@ -36,7 +43,7 @@ function doPost(e) {
           has_expected_secret: Boolean(expectedSecret),
           has_provided_secret: Boolean(providedSecret)
         });
-        return jsonResponse({ ok: false, error: 'Unauthorized webhook' });
+        return jsonResponse({ ok: false, error_code: 'AUTH_ERROR', error: 'Unauthorized webhook' });
       }
 
       if (isDuplicateTelegramUpdate(payload.update_id)) {
@@ -53,15 +60,26 @@ function doPost(e) {
     var result = routeApiAction(action, initData, data);
     return jsonResponse(result);
   } catch (err) {
-    logEvent('ERROR', 'api.doPost', err.message, { stack: err.stack });
-    return jsonResponse({ ok: false, error: err.message || 'Internal server error' });
+    if (err && err.isAppError) {
+      return jsonResponse({
+        ok: false,
+        error_code: err.error_code || 'VALIDATION_ERROR',
+        error: err.message
+      });
+    }
+    logEvent('ERROR', 'api.doPost', err && err.message ? err.message : String(err), {
+      stack: err && err.stack ? err.stack : ''
+    });
+    return jsonResponse({
+      ok: false,
+      error_code: 'INTERNAL_ERROR',
+      error: 'Внутренняя ошибка сервера. Попробуйте позже.'
+    });
   }
 }
 
-
 /**
  * Deduplicates Telegram webhook deliveries using ScriptCache (600s TTL).
- * Returns true if this update_id was already accepted recently.
  */
 function isDuplicateTelegramUpdate(updateId) {
   try {
@@ -79,15 +97,12 @@ function isDuplicateTelegramUpdate(updateId) {
 }
 
 function routeApiAction(action, initData, data) {
-  if (action === 'ping') {
-    return { ok: true, pong: true, version: '1.1.2', timestamp: nowIso() };
-  }
-
   var auth = verifyTelegramInitData(initData);
   if (!auth.valid) {
-    return { ok: false, error: auth.error };
+    return { ok: false, error_code: 'AUTH_ERROR', error: auth.error };
   }
 
+  // Preserved for backward compatibility with frontend < v1.1.4
   if (action === 'auth_check') {
     var masterRecord = findMasterByTgId(auth.user.id);
     return {
@@ -144,7 +159,7 @@ function routeApiAction(action, initData, data) {
     return handleClientCancelBooking(auth.user, data);
   }
 
-  return { ok: false, error: 'Unknown action: ' + action };
+  return { ok: false, error_code: 'UNKNOWN_ACTION', error: 'Неизвестное действие' };
 }
 
 /* ========================= MASTER HANDLERS ========================= */
@@ -152,21 +167,23 @@ function routeApiAction(action, initData, data) {
 function handleMasterBootstrap(tgUser) {
   var ensured = getOrCreateMaster(tgUser);
   var todayStr = todayDateStr();
-  var bookings = getBookingsByMasterId(tgUser.id);
-  var planUsage = getMasterPlanUsage(ensured.master);
+  var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
+  var allBookings = readSheetObjects('bookings');
 
   return {
     ok: true,
+    user: serializeTgUser(tgUser),
     master: ensured.master,
     is_new_master: ensured.created,
-    plan_usage: planUsage,
+    plan_usage: getMasterPlanUsage(ensured.master, allBookings),
     services: getServicesByMasterId(tgUser.id, false),
     schedules: getSchedulesByMasterId(tgUser.id),
-    bookings: bookings,
-    booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
+    bookings: getBookingsByMasterId(tgUser.id, allBookings, historyFrom),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr, allBookings),
     client_notes: getClientNotesMap(tgUser.id),
     server_today: todayStr,
     server_time: nowTimeStr(),
+    server_now_ms: Date.now(),
     free_plan_limit: APP_CONFIG.FREE_PLAN_MONTHLY_LIMIT
   };
 }
@@ -174,15 +191,18 @@ function handleMasterBootstrap(tgUser) {
 function handleMasterGetBookings(tgUser) {
   var ensured = getOrCreateMaster(tgUser);
   var todayStr = todayDateStr();
-  var bookings = getBookingsByMasterId(tgUser.id);
+  var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
+  var allBookings = readSheetObjects('bookings');
+
   return {
     ok: true,
-    plan_usage: getMasterPlanUsage(ensured.master),
-    bookings: bookings,
-    booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
+    plan_usage: getMasterPlanUsage(ensured.master, allBookings),
+    bookings: getBookingsByMasterId(tgUser.id, allBookings, historyFrom),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr, allBookings),
     client_notes: getClientNotesMap(tgUser.id),
     server_today: todayStr,
-    server_time: nowTimeStr()
+    server_time: nowTimeStr(),
+    server_now_ms: Date.now()
   };
 }
 
@@ -196,28 +216,32 @@ function handleMasterUpdateBookingStatus(tgUser, data) {
   }
 
   var todayStr = todayDateStr();
-  var bookings = getBookingsByMasterId(tgUser.id);
+  var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
+  var allBookings = res.all_bookings;
   var masterObj = res.master || getOrCreateMaster(tgUser).master;
+
   return {
     ok: true,
     booking: res.booking,
-    plan_usage: getMasterPlanUsage(masterObj),
-    bookings: bookings,
-    booked_slots: getActiveBookingSlots(tgUser.id, todayStr)
+    plan_usage: getMasterPlanUsage(masterObj, allBookings),
+    bookings: getBookingsByMasterId(tgUser.id, allBookings, historyFrom),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr, allBookings)
   };
 }
 
 function handleMasterCreateManualBooking(tgUser, data) {
   var created = createManualMasterBooking(tgUser.id, data || {});
   var todayStr = todayDateStr();
-  var bookings = getBookingsByMasterId(tgUser.id);
+  var historyFrom = addDaysToDateStr(todayStr, -APP_CONFIG.MASTER_HISTORY_DAYS);
+  var allBookings = created.all_bookings;
   var masterObj = getOrCreateMaster(tgUser).master;
+
   return {
     ok: true,
-    booking: created,
-    plan_usage: getMasterPlanUsage(masterObj),
-    bookings: bookings,
-    booked_slots: getActiveBookingSlots(tgUser.id, todayStr),
+    booking: created.booking,
+    plan_usage: getMasterPlanUsage(masterObj, allBookings),
+    bookings: getBookingsByMasterId(tgUser.id, allBookings, historyFrom),
+    booked_slots: getActiveBookingSlots(tgUser.id, todayStr, allBookings),
     client_notes: getClientNotesMap(tgUser.id)
   };
 }
@@ -235,7 +259,7 @@ function handleMasterSaveClientNote(tgUser, data) {
 function handleMasterSaveProfile(tgUser, data) {
   var name = String((data && data.name) || '').trim();
   if (!name) {
-    return { ok: false, error: 'Укажите ваше имя или название студии' };
+    return { ok: false, error_code: 'VALIDATION_ERROR', error: 'Укажите ваше имя или название студии' };
   }
   var savedMaster = upsertMasterProfile(tgUser, data || {});
   return { ok: true, master: savedMaster };
@@ -253,7 +277,7 @@ function handleMasterSaveService(tgUser, data) {
 function handleMasterToggleService(tgUser, data) {
   var serviceId = data && data.id ? String(data.id) : '';
   if (!serviceId) {
-    return { ok: false, error: 'Не указан ID услуги' };
+    return { ok: false, error_code: 'VALIDATION_ERROR', error: 'Не указан ID услуги' };
   }
   var updated = toggleMasterService(tgUser.id, serviceId, data.is_active);
   return {
@@ -265,13 +289,21 @@ function handleMasterToggleService(tgUser, data) {
 
 function handleMasterSaveWeeklySchedule(tgUser, data) {
   var days = data && Array.isArray(data.days) ? data.days : [];
-  var schedules = saveMasterWeeklySchedule(tgUser.id, days);
-  return { ok: true, schedules: schedules };
+  var res = saveMasterWeeklySchedule(tgUser.id, days);
+  return {
+    ok: true,
+    schedules: res.schedules,
+    conflicts: res.conflicts
+  };
 }
 
 function handleMasterSaveDateException(tgUser, data) {
-  var schedules = saveMasterDateException(tgUser.id, data || {});
-  return { ok: true, schedules: schedules };
+  var res = saveMasterDateException(tgUser.id, data || {});
+  return {
+    ok: true,
+    schedules: res.schedules,
+    conflicts: res.conflicts
+  };
 }
 
 function handleMasterDeleteDateException(tgUser, data) {
@@ -285,20 +317,22 @@ function handleMasterDeleteDateException(tgUser, data) {
 function handleClientBootstrap(tgUser, data) {
   var masterId = String((data && data.master_id) || '').trim();
   if (!masterId) {
-    return { ok: false, error: 'Не указан ID мастера' };
+    return { ok: false, error_code: 'VALIDATION_ERROR', error: 'Не указан ID мастера' };
   }
 
   var masterRow = findMasterByTgId(masterId);
   if (!masterRow) {
-    return { ok: false, error: 'Мастер не найден. Проверьте ссылку для записи.' };
+    return { ok: false, error_code: 'NOT_FOUND', error: 'Мастер не найден. Проверьте ссылку для записи.' };
   }
 
   var master = serializeMaster(masterRow);
-  var planUsage = getMasterPlanUsage(master);
   var todayStr = todayDateStr();
+  var allBookings = readSheetObjects('bookings');
+  var planUsage = getMasterPlanUsage(master, allBookings);
 
   return {
     ok: true,
+    user: serializeTgUser(tgUser),
     master: {
       tg_id: master.tg_id,
       name: master.name,
@@ -310,36 +344,42 @@ function handleClientBootstrap(tgUser, data) {
     },
     show_viral_badge: !planUsage.is_pro,
     booking_limit_reached: planUsage.limit_reached,
-    plan_usage: planUsage,
+    min_lead_min: APP_CONFIG.MIN_LEAD_MIN,
+    max_booking_days_ahead: APP_CONFIG.MAX_BOOKING_DAYS_AHEAD,
     services: getServicesByMasterId(masterId, true),
     schedules: getSchedulesByMasterId(masterId),
-    booked_slots: getActiveBookingSlots(masterId, todayStr),
-    my_bookings: getClientBookingsForMaster(masterId, tgUser.id),
+    booked_slots: getActiveBookingSlots(masterId, todayStr, allBookings),
+    my_bookings: getClientBookingsForMaster(masterId, tgUser.id, allBookings),
     server_today: todayStr,
-    server_time: nowTimeStr()
+    server_time: nowTimeStr(),
+    server_now_ms: Date.now()
   };
 }
 
 function handleClientCreateBooking(tgUser, data) {
   var created = createClientBooking(tgUser, data || {});
-  notifyNewBooking(created.master, created.booking);
 
-  if (created.just_hit_limit) {
-    notifyMasterLimitReached(created.master, created.monthly_used, created.monthly_limit);
+  if (!created.idempotent_replay) {
+    notifyNewBooking(created.master, created.booking);
+    if (created.just_hit_limit) {
+      notifyMasterLimitReached(created.master, created.monthly_used, created.monthly_limit);
+    }
   }
 
   var todayStr = todayDateStr();
-  var planUsage = getMasterPlanUsage(created.master);
+  var allBookings = created.all_bookings;
+  var planUsage = getMasterPlanUsage(created.master, allBookings);
+
   return {
     ok: true,
     booking: created.booking,
     show_viral_badge: !planUsage.is_pro,
     booking_limit_reached: planUsage.limit_reached,
-    plan_usage: planUsage,
-    booked_slots: getActiveBookingSlots(created.master.tg_id, todayStr),
-    my_bookings: getClientBookingsForMaster(created.master.tg_id, tgUser.id),
+    booked_slots: getActiveBookingSlots(created.master.tg_id, todayStr, allBookings),
+    my_bookings: getClientBookingsForMaster(created.master.tg_id, tgUser.id, allBookings),
     server_today: todayStr,
-    server_time: nowTimeStr()
+    server_time: nowTimeStr(),
+    server_now_ms: Date.now()
   };
 }
 
@@ -350,17 +390,21 @@ function handleClientCancelBooking(tgUser, data) {
 
   var todayStr = todayDateStr();
   var masterId = cancelled.booking.master_id;
-  var planUsage = cancelled.master ? getMasterPlanUsage(cancelled.master) : { is_pro: false, limit_reached: false };
+  var allBookings = cancelled.all_bookings;
+  var planUsage = cancelled.master
+    ? getMasterPlanUsage(cancelled.master, allBookings)
+    : { is_pro: false, limit_reached: false };
+
   return {
     ok: true,
     booking: cancelled.booking,
     show_viral_badge: !planUsage.is_pro,
     booking_limit_reached: planUsage.limit_reached,
-    plan_usage: planUsage,
-    booked_slots: getActiveBookingSlots(masterId, todayStr),
-    my_bookings: getClientBookingsForMaster(masterId, tgUser.id),
+    booked_slots: getActiveBookingSlots(masterId, todayStr, allBookings),
+    my_bookings: getClientBookingsForMaster(masterId, tgUser.id, allBookings),
     server_today: todayStr,
-    server_time: nowTimeStr()
+    server_time: nowTimeStr(),
+    server_now_ms: Date.now()
   };
 }
 

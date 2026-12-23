@@ -1,22 +1,30 @@
 /**
  * BeautyBooking TMA (Окошко) - Database & Core Utilities (Google Sheets)
- * Release v1.1.2:
- *  - Batch reminder status updates (markBookingRemindersSentBatch) & permanent 403/400 skip
- *  - Log sheet rotation (rotateLogsSheet: trim >2500 rows to 2000) & quiet INFO logging
- *  - Preserves v1.1.1 dynamic header mapping, formula injection guard, flush-in-lock, TZ sync
- * Previous v1.1.1:
- *  - Dynamic header -> colIndex mapping with schema validation
- *  - Formula injection protection (sanitizeForSheet) & safe phone normalization
- *  - Range-based writes with explicit '@' formatting (fixes 1000th-row bug)
- *  - SpreadsheetApp.flush() inside withScriptLock() before releasing lock
- *  - Spreadsheet timezone sync & getDisplayValues() to eliminate 1899 LMT / -1 day bugs
+ * Release v1.1.3:
+ *  - Single bookings sheet read per request via preloadedRows + 30-day master history window
+ *  - Batch matrix updates in saveMasterWeeklySchedule() + schedule conflict warnings
+ *  - Anti-spam & strict booking validation: 30-day horizon, max 3 active client bookings,
+ *    CacheService rate-limit (1/5s & 5/min), idempotency_key (10m), 30-min slot grid,
+ *    expected_price/expected_duration_min checks, 60-min client cancel cutoff,
+ *    strict calendar isValidDateStr(), buffer_min on restore
+ *  - Machine-readable error_code via createAppError()
  */
 
 var APP_CONFIG = {
   WEBAPP_URL: 'https://ckuznecov.github.io/beauty-miniapp/',
   TIMEZONE: 'Europe/Moscow',
   FREE_PLAN_MONTHLY_LIMIT: 15,
-  INIT_DATA_MAX_AGE_SEC: 86400
+  INIT_DATA_MAX_AGE_SEC: 86400,
+  MIN_LEAD_MIN: 30,
+  MIN_CANCEL_LEAD_MIN: 60,
+  MAX_BOOKING_DAYS_AHEAD: 30,
+  MAX_ACTIVE_CLIENT_BOOKINGS: 3,
+  MASTER_HISTORY_DAYS: 30,
+  SLOT_STEP_MIN: 30,
+  RATE_LIMIT_SHORT_SEC: 5,
+  RATE_LIMIT_WINDOW_SEC: 60,
+  RATE_LIMIT_MAX_PER_MIN: 5,
+  IDEMPOTENCY_TTL_SEC: 600
 };
 
 var DB_SCHEMA = {
@@ -99,6 +107,16 @@ var TEXT_FORMAT_COLUMNS = [
 var _HEADER_MAP_CACHE = {};
 var _SPREADSHEET_TZ_CACHE = '';
 
+/**
+ * Creates a typed business error safe to expose to the Mini App client.
+ */
+function createAppError(code, message) {
+  var err = new Error(String(message || 'Ошибка выполнения запроса'));
+  err.isAppError = true;
+  err.error_code = String(code || 'VALIDATION_ERROR');
+  return err;
+}
+
 function getConfigProp(key, fallback) {
   var value = PropertiesService.getScriptProperties().getProperty(key);
   if (value !== null && value !== '') {
@@ -154,6 +172,15 @@ function currentMonthStr() {
 
 function nowTimeStr() {
   return Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'HH:mm');
+}
+
+function addDaysToDateStr(dateStr, daysOffset) {
+  var parts = String(dateStr).split('-');
+  var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]) + daysOffset, 12, 0, 0));
+  var y = dt.getUTCFullYear();
+  var m = ('0' + (dt.getUTCMonth() + 1)).slice(-2);
+  var d = ('0' + dt.getUTCDate()).slice(-2);
+  return y + '-' + m + '-' + d;
 }
 
 function generateId(prefix) {
@@ -384,8 +411,26 @@ function isValidTimeStr(str) {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(str);
 }
 
+/**
+ * Strict calendar validation via Date.UTC round-trip (rejects 2026-02-29, 2026-02-30, etc.).
+ */
 function isValidDateStr(str) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(str);
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ''));
+  if (!m) {
+    return false;
+  }
+  var year = parseInt(m[1], 10);
+  var month = parseInt(m[2], 10);
+  var day = parseInt(m[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  var dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
 }
 
 function timeStrToMinutes(str) {
@@ -583,9 +628,16 @@ function ensureRowCapacity(sheet, targetRow) {
 }
 
 function applyRowTextFormats(sheet, rowIndex, meta) {
+  applyRowTextFormatsBatch(sheet, rowIndex, 1, meta);
+}
+
+function applyRowTextFormatsBatch(sheet, startRow, numRows, meta) {
+  if (numRows < 1) {
+    return;
+  }
   var spans = meta.textColSpans || [];
   for (var i = 0; i < spans.length; i++) {
-    sheet.getRange(rowIndex, spans[i].startCol, 1, spans[i].count).setNumberFormat('@');
+    sheet.getRange(startRow, spans[i].startCol, numRows, spans[i].count).setNumberFormat('@');
   }
 }
 
@@ -669,7 +721,7 @@ function appendRowObject(sheetName, dataObj) {
   var row = objectToRow(sheetName, dataObj, null, meta);
   applyRowTextFormats(sheet, nextRow, meta);
   sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
-  return row;
+  return { row: row, rowIndex: nextRow };
 }
 
 /**
@@ -872,15 +924,15 @@ function saveMasterService(masterId, serviceData) {
   return withScriptLock(function () {
     var title = String(serviceData.title || '').trim().slice(0, 100);
     if (!title) {
-      throw new Error('Укажите название услуги');
+      throw createAppError('VALIDATION_ERROR', 'Укажите название услуги');
     }
     var price = Number(serviceData.price);
     if (isNaN(price) || price < 0 || price > 1000000) {
-      throw new Error('Укажите корректную цену');
+      throw createAppError('VALIDATION_ERROR', 'Укажите корректную цену');
     }
     var durationMin = parseInt(serviceData.duration_min, 10);
     if (isNaN(durationMin) || durationMin < 10 || durationMin > 600) {
-      throw new Error('Длительность должна быть от 10 до 600 минут');
+      throw createAppError('VALIDATION_ERROR', 'Длительность должна быть от 10 до 600 минут');
     }
 
     var isActive = toBool(serviceData.is_active, true);
@@ -891,7 +943,7 @@ function saveMasterService(masterId, serviceData) {
       for (var i = 0; i < rows.length; i++) {
         if (String(rows[i].id) === serviceId) {
           if (String(rows[i].master_id) !== targetMaster) {
-            throw new Error('Нет доступа к этой услуге');
+            throw createAppError('FORBIDDEN', 'Нет доступа к этой услуге');
           }
           var updated = {
             id: serviceId,
@@ -905,7 +957,7 @@ function saveMasterService(masterId, serviceData) {
           return serializeService(updated);
         }
       }
-      throw new Error('Услуга не найдена');
+      throw createAppError('NOT_FOUND', 'Услуга не найдена');
     }
 
     var created = {
@@ -930,7 +982,7 @@ function toggleMasterService(masterId, serviceId, isActive) {
     for (var i = 0; i < rows.length; i++) {
       if (String(rows[i].id) === targetId) {
         if (String(rows[i].master_id) !== targetMaster) {
-          throw new Error('Нет доступа к этой услуге');
+          throw createAppError('FORBIDDEN', 'Нет доступа к этой услуге');
         }
         var updated = {
           id: targetId,
@@ -944,7 +996,7 @@ function toggleMasterService(masterId, serviceId, isActive) {
         return serializeService(updated);
       }
     }
-    throw new Error('Услуга не найдена');
+    throw createAppError('NOT_FOUND', 'Услуга не найдена');
   });
 }
 
@@ -1008,65 +1060,200 @@ function resolveDayScheduleServer(dateStr, schedules) {
   return { isDayOff: true };
 }
 
+/**
+ * Finds confirmed future bookings that conflict with the updated schedule.
+ */
+function findScheduleConflicts(masterId, schedules, specificDateOnly, preloadedBookings) {
+  var targetMaster = String(masterId);
+  var todayStr = todayDateStr();
+  var nowMin = timeStrToMinutes(nowTimeStr());
+  var rows = Array.isArray(preloadedBookings) ? preloadedBookings : readSheetObjects('bookings');
+  var conflicts = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (String(r.master_id) !== targetMaster) {
+      continue;
+    }
+    if (String(r.status || '').toLowerCase() !== 'confirmed') {
+      continue;
+    }
+    var bDate = normalizeDateCell(r.date);
+    if (!bDate || bDate < todayStr) {
+      continue;
+    }
+    if (specificDateOnly && bDate !== specificDateOnly) {
+      continue;
+    }
+
+    var bStartStr = normalizeTimeCell(r.start_time);
+    var bEndStr = normalizeTimeCell(r.end_time);
+    var bStart = timeStrToMinutes(bStartStr);
+    var bEnd = timeStrToMinutes(bEndStr);
+    if (bDate === todayStr && bEnd <= nowMin) {
+      continue;
+    }
+
+    var daySched = resolveDayScheduleServer(bDate, schedules);
+    if (daySched.isDayOff || bStart < daySched.startMin || bEnd > daySched.endMin) {
+      conflicts.push({
+        booking_id: String(r.id || ''),
+        date: bDate,
+        start_time: bStartStr,
+        end_time: bEndStr,
+        client_name: String(r.client_name || ''),
+        service_title: String(r.service_title || ''),
+        reason: daySched.isDayOff ? 'day_off' : 'outside_hours'
+      });
+    }
+  }
+
+  conflicts.sort(function (a, b) {
+    return (a.date + ' ' + a.start_time).localeCompare(b.date + ' ' + b.start_time);
+  });
+  return conflicts;
+}
+
+/**
+ * Batch-updates all 7 weekly schedule days in a single matrix pass inside ScriptLock
+ * and returns { schedules, conflicts }.
+ */
 function saveMasterWeeklySchedule(masterId, daysList) {
   var targetMaster = String(masterId);
   if (!Array.isArray(daysList) || daysList.length === 0) {
-    throw new Error('Не переданы данные недельного графика');
+    throw createAppError('VALIDATION_ERROR', 'Не переданы данные недельного графика');
+  }
+
+  var normalizedDays = [];
+  for (var d = 0; d < daysList.length; d++) {
+    var item = daysList[d];
+    var dayNum = parseInt(item.day_of_week, 10);
+    if (isNaN(dayNum) || dayNum < 1 || dayNum > 7) {
+      continue;
+    }
+    var isDayOff = toBool(item.is_day_off, false);
+    var startTime = normalizeTimeCell(item.start_time || '10:00');
+    var endTime = normalizeTimeCell(item.end_time || '19:00');
+
+    if (!isDayOff) {
+      if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) {
+        throw createAppError('VALIDATION_ERROR', 'Некорректный формат времени (ЧЧ:ММ)');
+      }
+      if (timeStrToMinutes(startTime) >= timeStrToMinutes(endTime)) {
+        throw createAppError('VALIDATION_ERROR', 'Время окончания должно быть позже времени начала');
+      }
+    }
+
+    normalizedDays.push({
+      day_of_week: dayNum,
+      is_day_off: isDayOff,
+      start_time: isDayOff ? '' : startTime,
+      end_time: isDayOff ? '' : endTime
+    });
+  }
+
+  if (normalizedDays.length === 0) {
+    throw createAppError('VALIDATION_ERROR', 'Не переданы корректные дни недели');
   }
 
   return withScriptLock(function () {
-    var existingRows = readSheetObjects('schedules');
-    var weeklyByDay = {};
+    var sheet = getSheet('schedules');
+    var meta = getSheetHeaderMap('schedules', sheet);
+    var lastRow = sheet.getLastRow();
+    var values = [];
+    var displayValues = [];
 
-    for (var i = 0; i < existingRows.length; i++) {
-      var r = existingRows[i];
-      if (String(r.master_id) === targetMaster && !normalizeDateCell(r.specific_date)) {
-        var dow = Number(r.day_of_week);
+    if (lastRow >= 2) {
+      var range = sheet.getRange(2, 1, lastRow - 1, meta.colCount);
+      values = range.getValues();
+      displayValues = range.getDisplayValues();
+    }
+
+    var colId = meta.map.id;
+    var colMaster = meta.map.master_id;
+    var colDow = meta.map.day_of_week;
+    var colSpecDate = meta.map.specific_date;
+
+    var weeklyIdxByDay = {};
+    for (var r = 0; r < values.length; r++) {
+      var rowMaster = unsanitizeFromSheet(displayValues[r][colMaster]).trim();
+      var rowSpecDate = unsanitizeFromSheet(displayValues[r][colSpecDate]).trim();
+      if (rowMaster === targetMaster && !rowSpecDate) {
+        var dow = Number(values[r][colDow]);
         if (dow >= 1 && dow <= 7) {
-          weeklyByDay[dow] = r;
+          weeklyIdxByDay[dow] = r;
         }
       }
     }
 
-    for (var d = 0; d < daysList.length; d++) {
-      var item = daysList[d];
-      var dayNum = parseInt(item.day_of_week, 10);
-      if (isNaN(dayNum) || dayNum < 1 || dayNum > 7) {
-        continue;
-      }
+    var modifiedFlags = {};
+    var minModIdx = -1;
+    var maxModIdx = -1;
+    var newRows = [];
 
-      var isDayOff = toBool(item.is_day_off, false);
-      var startTime = normalizeTimeCell(item.start_time || '10:00');
-      var endTime = normalizeTimeCell(item.end_time || '19:00');
+    for (var i = 0; i < normalizedDays.length; i++) {
+      var daySpec = normalizedDays[i];
+      var existingIdx = typeof weeklyIdxByDay[daySpec.day_of_week] !== 'undefined'
+        ? weeklyIdxByDay[daySpec.day_of_week]
+        : -1;
 
-      if (!isDayOff) {
-        if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) {
-          throw new Error('Некорректный формат времени (ЧЧ:ММ)');
-        }
-        if (timeStrToMinutes(startTime) >= timeStrToMinutes(endTime)) {
-          throw new Error('Время окончания должно быть позже времени начала');
-        }
-      }
-
-      var existing = weeklyByDay[dayNum];
       var record = {
-        id: existing ? String(existing.id) : generateId('sch'),
+        id: existingIdx !== -1 ? unsanitizeFromSheet(values[existingIdx][colId]) : generateId('sch'),
         master_id: targetMaster,
-        day_of_week: dayNum,
+        day_of_week: daySpec.day_of_week,
         specific_date: '',
-        start_time: isDayOff ? '' : startTime,
-        end_time: isDayOff ? '' : endTime,
-        is_day_off: isDayOff
+        start_time: daySpec.start_time,
+        end_time: daySpec.end_time,
+        is_day_off: daySpec.is_day_off
       };
 
-      if (existing) {
-        updateRowObject('schedules', existing._row, record);
+      if (existingIdx !== -1) {
+        values[existingIdx] = objectToRow('schedules', record, values[existingIdx], meta);
+        modifiedFlags[existingIdx] = true;
+        if (minModIdx === -1 || existingIdx < minModIdx) {
+          minModIdx = existingIdx;
+        }
+        if (maxModIdx === -1 || existingIdx > maxModIdx) {
+          maxModIdx = existingIdx;
+        }
       } else {
-        appendRowObject('schedules', record);
+        newRows.push(objectToRow('schedules', record, null, meta));
       }
     }
 
-    return getSchedulesByMasterId(targetMaster);
+    // Batch-write modified existing rows in one contiguous matrix write
+    if (minModIdx !== -1) {
+      var batchSlice = [];
+      for (var rowIdx = minModIdx; rowIdx <= maxModIdx; rowIdx++) {
+        if (modifiedFlags[rowIdx]) {
+          batchSlice.push(values[rowIdx]);
+        } else {
+          // Preserve untouched rows safely, ensuring TEXT_FORMAT_COLUMNS stay sanitized strings
+          var preservedRow = values[rowIdx].slice();
+          for (var col = 0; col < meta.headers.length; col++) {
+            if (TEXT_FORMAT_COLUMNS.indexOf(meta.headers[col]) !== -1) {
+              preservedRow[col] = sanitizeForSheet(unsanitizeFromSheet(displayValues[rowIdx][col]));
+            }
+          }
+          batchSlice.push(preservedRow);
+        }
+      }
+      var startUpdateRow = minModIdx + 2;
+      applyRowTextFormatsBatch(sheet, startUpdateRow, batchSlice.length, meta);
+      sheet.getRange(startUpdateRow, 1, batchSlice.length, meta.colCount).setValues(batchSlice);
+    }
+
+    // Batch-append all new weekly rows in a single matrix write
+    if (newRows.length > 0) {
+      var startNewRow = Math.max(lastRow + 1, 2);
+      ensureRowCapacity(sheet, startNewRow + newRows.length - 1);
+      applyRowTextFormatsBatch(sheet, startNewRow, newRows.length, meta);
+      sheet.getRange(startNewRow, 1, newRows.length, meta.colCount).setValues(newRows);
+    }
+
+    var schedules = getSchedulesByMasterId(targetMaster);
+    var conflicts = findScheduleConflicts(targetMaster, schedules, '');
+    return { schedules: schedules, conflicts: conflicts };
   });
 }
 
@@ -1074,7 +1261,7 @@ function saveMasterDateException(masterId, excData) {
   var targetMaster = String(masterId);
   var specificDate = normalizeDateCell(excData && excData.specific_date);
   if (!isValidDateStr(specificDate)) {
-    throw new Error('Укажите корректную дату (ГГГГ-ММ-ДД)');
+    throw createAppError('VALIDATION_ERROR', 'Укажите корректную дату (ГГГГ-ММ-ДД)');
   }
 
   var isDayOff = toBool(excData.is_day_off, true);
@@ -1083,10 +1270,10 @@ function saveMasterDateException(masterId, excData) {
 
   if (!isDayOff) {
     if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) {
-      throw new Error('Некорректный формат времени');
+      throw createAppError('VALIDATION_ERROR', 'Некорректный формат времени');
     }
     if (timeStrToMinutes(startTime) >= timeStrToMinutes(endTime)) {
-      throw new Error('Время окончания должно быть позже времени начала');
+      throw createAppError('VALIDATION_ERROR', 'Время окончания должно быть позже времени начала');
     }
   }
 
@@ -1119,7 +1306,9 @@ function saveMasterDateException(masterId, excData) {
       appendRowObject('schedules', record);
     }
 
-    return getSchedulesByMasterId(targetMaster);
+    var schedules = getSchedulesByMasterId(targetMaster);
+    var conflicts = findScheduleConflicts(targetMaster, schedules, specificDate);
+    return { schedules: schedules, conflicts: conflicts };
   });
 }
 
@@ -1127,7 +1316,7 @@ function deleteMasterDateException(masterId, excId) {
   var targetMaster = String(masterId);
   var targetId = String(excId || '').trim();
   if (!targetId) {
-    throw new Error('Не указан ID исключения');
+    throw createAppError('VALIDATION_ERROR', 'Не указан ID исключения');
   }
 
   return withScriptLock(function () {
@@ -1135,14 +1324,105 @@ function deleteMasterDateException(masterId, excId) {
     for (var i = 0; i < rows.length; i++) {
       if (String(rows[i].id) === targetId) {
         if (String(rows[i].master_id) !== targetMaster) {
-          throw new Error('Нет доступа к этой записи графика');
+          throw createAppError('FORBIDDEN', 'Нет доступа к этой записи графика');
         }
         getSheet('schedules').deleteRow(rows[i]._row);
         return getSchedulesByMasterId(targetMaster);
       }
     }
-    throw new Error('Исключение не найдено');
+    throw createAppError('NOT_FOUND', 'Исключение не найдено');
   });
+}
+
+/* ============================ RATE LIMIT & IDEMPOTENCY ============================ */
+
+function getIdempotencyCacheKey(clientTgId, idempotencyKey) {
+  return 'bb_idemp_' + String(clientTgId) + '_' + String(idempotencyKey).slice(0, 64);
+}
+
+function getIdempotentBookingId(clientTgId, idempotencyKey) {
+  if (!idempotencyKey) {
+    return '';
+  }
+  try {
+    return String(CacheService.getScriptCache().get(getIdempotencyCacheKey(clientTgId, idempotencyKey)) || '');
+  } catch (err) {
+    return '';
+  }
+}
+
+function storeIdempotentBookingId(clientTgId, idempotencyKey, bookingId) {
+  if (!idempotencyKey || !bookingId) {
+    return;
+  }
+  try {
+    CacheService.getScriptCache().put(
+      getIdempotencyCacheKey(clientTgId, idempotencyKey),
+      String(bookingId),
+      APP_CONFIG.IDEMPOTENCY_TTL_SEC
+    );
+  } catch (err) {
+    Logger.log('storeIdempotentBookingId failed: ' + err.message);
+  }
+}
+
+/**
+ * Enforces per-client booking rate limits:
+ *  - max 5 booking attempts per 60 seconds
+ *  - max 1 successful creation per 5 seconds (enforced via short cooldown key)
+ */
+function checkClientBookingRateLimit(clientTgId) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var shortKey = 'bb_rl_5s_' + String(clientTgId);
+    if (cache.get(shortKey)) {
+      throw createAppError('RATE_LIMITED', 'Слишком частые попытки записи. Подождите несколько секунд.');
+    }
+
+    var minKey = 'bb_rl_1m_' + String(clientTgId);
+    var nowMs = Date.now();
+    var cutoffMs = nowMs - APP_CONFIG.RATE_LIMIT_WINDOW_SEC * 1000;
+    var timestamps = [];
+    var raw = cache.get(minKey);
+    if (raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (var i = 0; i < parsed.length; i++) {
+            if (Number(parsed[i]) >= cutoffMs) {
+              timestamps.push(Number(parsed[i]));
+            }
+          }
+        }
+      } catch (parseErr) {
+        timestamps = [];
+      }
+    }
+
+    if (timestamps.length >= APP_CONFIG.RATE_LIMIT_MAX_PER_MIN) {
+      throw createAppError('RATE_LIMITED', 'Слишком много попыток записи. Попробуйте через минуту.');
+    }
+
+    timestamps.push(nowMs);
+    cache.put(minKey, JSON.stringify(timestamps), APP_CONFIG.RATE_LIMIT_WINDOW_SEC + 5);
+  } catch (err) {
+    if (err && err.isAppError) {
+      throw err;
+    }
+    Logger.log('checkClientBookingRateLimit cache error: ' + err.message);
+  }
+}
+
+function markClientBookingShortCooldown(clientTgId) {
+  try {
+    CacheService.getScriptCache().put(
+      'bb_rl_5s_' + String(clientTgId),
+      '1',
+      APP_CONFIG.RATE_LIMIT_SHORT_SEC
+    );
+  } catch (err) {
+    Logger.log('markClientBookingShortCooldown failed: ' + err.message);
+  }
 }
 
 /* ============================ BOOKINGS ============================ */
@@ -1178,10 +1458,10 @@ function serializeBooking(row) {
   };
 }
 
-function getActiveBookingSlots(masterId, fromDateStr) {
+function getActiveBookingSlots(masterId, fromDateStr, preloadedRows) {
   var target = String(masterId);
   var minDate = fromDateStr || todayDateStr();
-  var rows = readSheetObjects('bookings');
+  var rows = Array.isArray(preloadedRows) ? preloadedRows : readSheetObjects('bookings');
   var result = [];
 
   for (var i = 0; i < rows.length; i++) {
@@ -1200,15 +1480,20 @@ function getActiveBookingSlots(masterId, fromDateStr) {
   return result;
 }
 
-function getBookingsByMasterId(masterId) {
+function getBookingsByMasterId(masterId, preloadedRows, fromDateStr) {
   var target = String(masterId);
-  var rows = readSheetObjects('bookings');
+  var rows = Array.isArray(preloadedRows) ? preloadedRows : readSheetObjects('bookings');
   var result = [];
 
   for (var i = 0; i < rows.length; i++) {
-    if (String(rows[i].master_id) === target) {
-      result.push(serializeBooking(rows[i]));
+    if (String(rows[i].master_id) !== target) {
+      continue;
     }
+    var b = serializeBooking(rows[i]);
+    if (fromDateStr && b.date && b.date < fromDateStr) {
+      continue;
+    }
+    result.push(b);
   }
 
   result.sort(function (a, b) {
@@ -1217,10 +1502,10 @@ function getBookingsByMasterId(masterId) {
   return result;
 }
 
-function getClientBookingsForMaster(masterId, clientTgId) {
+function getClientBookingsForMaster(masterId, clientTgId, preloadedRows) {
   var targetMaster = String(masterId);
   var targetClient = String(clientTgId);
-  var rows = readSheetObjects('bookings');
+  var rows = Array.isArray(preloadedRows) ? preloadedRows : readSheetObjects('bookings');
   var result = [];
 
   for (var i = 0; i < rows.length; i++) {
@@ -1261,34 +1546,86 @@ function hasBookingConflict(rows, masterId, dateStr, startMin, endMin, bufferMin
 }
 
 function createClientBooking(tgUser, payload) {
+  var clientTgId = String(tgUser.id);
   var masterId = String((payload && payload.master_id) || '').trim();
   var serviceId = String((payload && payload.service_id) || '').trim();
   var dateStr = normalizeDateCell(payload && payload.date);
   var startTime = normalizeTimeCell(payload && payload.start_time);
   var clientName = String((payload && payload.client_name) || '').trim().slice(0, 80);
   var rawPhone = String((payload && payload.client_phone) || '').trim().slice(0, 32);
+  var idempotencyKey = String((payload && payload.idempotency_key) || '').trim().slice(0, 64);
 
+  // 1. Idempotency replay check BEFORE rate-limit so retries after timeout succeed cleanly
+  if (idempotencyKey) {
+    var existingBookingId = getIdempotentBookingId(clientTgId, idempotencyKey);
+    if (existingBookingId) {
+      var replayBookings = readSheetObjects('bookings');
+      for (var r = 0; r < replayBookings.length; r++) {
+        if (String(replayBookings[r].id) === existingBookingId && String(replayBookings[r].client_tg_id) === clientTgId) {
+          var replayBooking = serializeBooking(replayBookings[r]);
+          var replayMasterRow = findMasterByTgId(replayBooking.master_id);
+          return {
+            booking: replayBooking,
+            master: replayMasterRow ? serializeMaster(replayMasterRow) : { tg_id: replayBooking.master_id, plan: 'free' },
+            all_bookings: replayBookings,
+            just_hit_limit: false,
+            idempotent_replay: true
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Per-client server rate-limit
+  checkClientBookingRateLimit(clientTgId);
+
+  // 3. Input validation
   if (!masterId || !serviceId) {
-    throw new Error('Не выбраны мастер или услуга');
+    throw createAppError('VALIDATION_ERROR', 'Не выбраны мастер или услуга');
   }
   if (!isValidDateStr(dateStr) || !isValidTimeStr(startTime)) {
-    throw new Error('Некорректная дата или время записи');
+    throw createAppError('VALIDATION_ERROR', 'Некорректная дата или время записи');
   }
   if (!clientName) {
-    throw new Error('Укажите ваше имя');
+    throw createAppError('VALIDATION_ERROR', 'Укажите ваше имя');
   }
   if (rawPhone.replace(/\D/g, '').length < 10) {
-    throw new Error('Укажите корректный номер телефона');
+    throw createAppError('VALIDATION_ERROR', 'Укажите корректный номер телефона');
   }
+
+  var todayStrPre = todayDateStr();
+  var maxDateStr = addDaysToDateStr(todayStrPre, APP_CONFIG.MAX_BOOKING_DAYS_AHEAD);
+  if (dateStr > maxDateStr) {
+    throw createAppError('DATE_OUT_OF_RANGE', 'Запись доступна не более чем на ' + APP_CONFIG.MAX_BOOKING_DAYS_AHEAD + ' дней вперёд.');
+  }
+
   var clientPhone = normalizePhoneForStorage(rawPhone);
 
   return withScriptLock(function () {
     var masterRow = findMasterByTgId(masterId);
     if (!masterRow) {
-      throw new Error('Мастер не найден');
+      throw createAppError('NOT_FOUND', 'Мастер не найден');
     }
     var master = serializeMaster(masterRow);
     var allBookings = readSheetObjects('bookings');
+
+    // Re-check idempotency inside lock in case two identical requests raced concurrently
+    if (idempotencyKey) {
+      var lockedExistingId = getIdempotentBookingId(clientTgId, idempotencyKey);
+      if (lockedExistingId) {
+        for (var k = 0; k < allBookings.length; k++) {
+          if (String(allBookings[k].id) === lockedExistingId && String(allBookings[k].client_tg_id) === clientTgId) {
+            return {
+              booking: serializeBooking(allBookings[k]),
+              master: master,
+              all_bookings: allBookings,
+              just_hit_limit: false,
+              idempotent_replay: true
+            };
+          }
+        }
+      }
+    }
 
     // Enforce Free plan monthly limit (15 online bookings / month)
     var planUsage = getMasterPlanUsage(master, allBookings);
@@ -1298,7 +1635,7 @@ function createClientBooking(tgUser, payload) {
         used: planUsage.used_this_month,
         limit: planUsage.monthly_limit
       });
-      throw new Error('Лимит онлайн-записей мастера на этот месяц исчерпан. Свяжитесь с мастером напрямую.');
+      throw createAppError('LIMIT_REACHED', 'Лимит онлайн-записей мастера на этот месяц исчерпан. Свяжитесь с мастером напрямую.');
     }
 
     var services = getServicesByMasterId(masterId, true);
@@ -1310,7 +1647,17 @@ function createClientBooking(tgUser, payload) {
       }
     }
     if (!service) {
-      throw new Error('Выбранная услуга недоступна');
+      throw createAppError('NOT_FOUND', 'Выбранная услуга недоступна');
+    }
+
+    // Check expected_price and expected_duration_min when provided by client
+    var hasExpectedPrice = payload && payload.expected_price !== undefined && payload.expected_price !== null && payload.expected_price !== '';
+    var hasExpectedDuration = payload && payload.expected_duration_min !== undefined && payload.expected_duration_min !== null && payload.expected_duration_min !== '';
+    if (hasExpectedPrice && Number(payload.expected_price) !== Number(service.price)) {
+      throw createAppError('PRICE_CHANGED', 'Цена услуги изменилась. Обновите страницу и проверьте детали.');
+    }
+    if (hasExpectedDuration && parseInt(payload.expected_duration_min, 10) !== Number(service.duration_min)) {
+      throw createAppError('PRICE_CHANGED', 'Длительность услуги изменилась. Обновите страницу и выберите время заново.');
     }
 
     var todayStr = todayDateStr();
@@ -1318,18 +1665,42 @@ function createClientBooking(tgUser, payload) {
     var startMin = timeStrToMinutes(startTime);
     var endMin = startMin + service.duration_min;
 
-    if (dateStr < todayStr || (dateStr === todayStr && startMin < nowMin + 15)) {
-      throw new Error('Это время уже прошло. Выберите другой слот.');
+    if (dateStr < todayStr || (dateStr === todayStr && startMin < nowMin + APP_CONFIG.MIN_LEAD_MIN)) {
+      throw createAppError('SLOT_PASSED', 'Это время уже прошло. Выберите другой слот.');
+    }
+
+    // Anti-spam: limit active future bookings per client per master (max 3)
+    var activeClientBookings = 0;
+    for (var bIdx = 0; bIdx < allBookings.length; bIdx++) {
+      var ab = allBookings[bIdx];
+      if (String(ab.master_id) !== masterId || String(ab.client_tg_id) !== clientTgId) {
+        continue;
+      }
+      if (String(ab.status || '').toLowerCase() !== 'confirmed') {
+        continue;
+      }
+      var abDate = normalizeDateCell(ab.date);
+      var abEndMin = timeStrToMinutes(normalizeTimeCell(ab.end_time));
+      if (abDate > todayStr || (abDate === todayStr && abEndMin > nowMin)) {
+        activeClientBookings++;
+      }
+    }
+    if (activeClientBookings >= APP_CONFIG.MAX_ACTIVE_CLIENT_BOOKINGS) {
+      throw createAppError('TOO_MANY_BOOKINGS', 'У вас уже есть ' + APP_CONFIG.MAX_ACTIVE_CLIENT_BOOKINGS + ' активные записи к этому мастеру.');
     }
 
     var schedules = getSchedulesByMasterId(masterId);
     var daySched = resolveDayScheduleServer(dateStr, schedules);
     if (daySched.isDayOff || startMin < daySched.startMin || endMin > daySched.endMin) {
-      throw new Error('Мастер не работает в выбранное время. Обновите слоты.');
+      throw createAppError('INVALID_SLOT', 'Мастер не работает в выбранное время. Обновите слоты.');
+    }
+
+    if ((startMin - daySched.startMin) % APP_CONFIG.SLOT_STEP_MIN !== 0) {
+      throw createAppError('INVALID_SLOT', 'Выбранное время не соответствует сетке записи.');
     }
 
     if (hasBookingConflict(allBookings, masterId, dateStr, startMin, endMin, master.buffer_min, '')) {
-      throw new Error('Это время только что заняли. Выберите другой слот.');
+      throw createAppError('SLOT_TAKEN', 'Это время только что заняли. Выберите другой слот.');
     }
 
     var record = {
@@ -1338,7 +1709,7 @@ function createClientBooking(tgUser, payload) {
       service_id: service.id,
       service_title: service.title,
       price: service.price,
-      client_tg_id: String(tgUser.id),
+      client_tg_id: clientTgId,
       client_username: String(tgUser.username || ''),
       client_name: clientName,
       client_phone: clientPhone,
@@ -1351,16 +1722,27 @@ function createClientBooking(tgUser, payload) {
       created_at: nowIso()
     };
 
-    appendRowObject('bookings', record);
+    var appended = appendRowObject('bookings', record);
+    var memRow = serializeBooking(record);
+    memRow._row = appended.rowIndex;
+    allBookings.push(memRow);
+
+    markClientBookingShortCooldown(clientTgId);
+    if (idempotencyKey) {
+      storeIdempotentBookingId(clientTgId, idempotencyKey, record.id);
+    }
+
     var nextUsed = planUsage.used_this_month + 1;
     var justHitLimit = !planUsage.is_pro && nextUsed >= planUsage.monthly_limit;
 
     return {
       booking: serializeBooking(record),
       master: master,
+      all_bookings: allBookings,
       just_hit_limit: justHitLimit,
       monthly_used: nextUsed,
-      monthly_limit: planUsage.monthly_limit
+      monthly_limit: planUsage.monthly_limit,
+      idempotent_replay: false
     };
   });
 }
@@ -1369,7 +1751,7 @@ function cancelClientBooking(tgUser, bookingId) {
   var targetId = String(bookingId || '').trim();
   var clientTgId = String(tgUser.id);
   if (!targetId) {
-    throw new Error('Не указан ID записи');
+    throw createAppError('VALIDATION_ERROR', 'Не указан ID записи');
   }
 
   return withScriptLock(function () {
@@ -1380,29 +1762,44 @@ function cancelClientBooking(tgUser, bookingId) {
         continue;
       }
       if (String(r.client_tg_id) !== clientTgId) {
-        throw new Error('Вы можете отменить только свою запись');
+        throw createAppError('FORBIDDEN', 'Вы можете отменить только свою запись');
       }
       var curStatus = String(r.status || '').toLowerCase();
       if (curStatus === 'cancelled') {
-        throw new Error('Запись уже отменена');
+        throw createAppError('VALIDATION_ERROR', 'Запись уже отменена');
       }
       if (curStatus === 'completed') {
-        throw new Error('Нельзя отменить завершённую запись');
+        throw createAppError('VALIDATION_ERROR', 'Нельзя отменить завершённую запись');
       }
 
       var updated = serializeBooking(r);
+      var visitMs = parseProjectDateTimeMs(updated.date, updated.start_time);
+      if (!isNaN(visitMs)) {
+        var diffMin = (visitMs - Date.now()) / 60000;
+        if (diffMin < APP_CONFIG.MIN_CANCEL_LEAD_MIN) {
+          throw createAppError(
+            'CANCEL_TOO_LATE',
+            'Отменить запись онлайн можно не позднее чем за ' + APP_CONFIG.MIN_CANCEL_LEAD_MIN + ' минут до визита. Свяжитесь с мастером напрямую.'
+          );
+        }
+      }
+
       updated.status = 'cancelled';
       updated.reminded_24h = preserveReminderCell(r.reminded_24h);
       updated.reminded_2h = preserveReminderCell(r.reminded_2h);
       updateRowObject('bookings', r._row, updated);
 
+      // Update preloaded row in memory so caller avoids a second sheet read
+      rows[i].status = 'cancelled';
+
       var masterRow = findMasterByTgId(updated.master_id);
       return {
         booking: updated,
-        master: masterRow ? serializeMaster(masterRow) : null
+        master: masterRow ? serializeMaster(masterRow) : null,
+        all_bookings: rows
       };
     }
-    throw new Error('Запись не найдена');
+    throw createAppError('NOT_FOUND', 'Запись не найдена');
   });
 }
 
@@ -1413,7 +1810,7 @@ function updateMasterBookingStatus(masterId, bookingId, nextStatus) {
   var status = String(nextStatus || '').trim().toLowerCase();
 
   if (!targetId || allowed.indexOf(status) === -1) {
-    throw new Error('Некорректные параметры статуса записи');
+    throw createAppError('VALIDATION_ERROR', 'Некорректные параметры статуса записи');
   }
 
   return withScriptLock(function () {
@@ -1424,25 +1821,29 @@ function updateMasterBookingStatus(masterId, bookingId, nextStatus) {
         continue;
       }
       if (String(r.master_id) !== targetMaster) {
-        throw new Error('Нет доступа к этой записи');
+        throw createAppError('FORBIDDEN', 'Нет доступа к этой записи');
       }
 
+      var masterRow = findMasterByTgId(targetMaster);
+      var masterObj = masterRow ? serializeMaster(masterRow) : null;
       var updated = serializeBooking(r);
       var prevStatus = String(updated.status || '').toLowerCase();
+
       if (prevStatus === status) {
-        var sameMaster = findMasterByTgId(targetMaster);
         return {
           booking: updated,
           prev_status: prevStatus,
-          master: sameMaster ? serializeMaster(sameMaster) : null
+          master: masterObj,
+          all_bookings: rows
         };
       }
 
       if (prevStatus === 'cancelled' && status === 'confirmed') {
         var sMin = timeStrToMinutes(updated.start_time);
         var eMin = timeStrToMinutes(updated.end_time);
-        if (hasBookingConflict(rows, targetMaster, updated.date, sMin, eMin, 0, targetId)) {
-          throw new Error('Это время уже занято другой записью');
+        var bufferMin = masterObj ? (Number(masterObj.buffer_min) || 0) : 0;
+        if (hasBookingConflict(rows, targetMaster, updated.date, sMin, eMin, bufferMin, targetId)) {
+          throw createAppError('SLOT_TAKEN', 'Это время уже занято другой записью (с учётом перерыва)');
         }
       }
 
@@ -1451,14 +1852,16 @@ function updateMasterBookingStatus(masterId, bookingId, nextStatus) {
       updated.reminded_2h = preserveReminderCell(r.reminded_2h);
       updateRowObject('bookings', r._row, updated);
 
-      var masterRow = findMasterByTgId(targetMaster);
+      rows[i].status = status;
+
       return {
         booking: updated,
         prev_status: prevStatus,
-        master: masterRow ? serializeMaster(masterRow) : null
+        master: masterObj,
+        all_bookings: rows
       };
     }
-    throw new Error('Запись не найдена');
+    throw createAppError('NOT_FOUND', 'Запись не найдена');
   });
 }
 
@@ -1476,13 +1879,13 @@ function createManualMasterBooking(masterId, payload) {
   var noteText = String((payload && payload.note) || '').trim().slice(0, 500);
 
   if (!isValidDateStr(dateStr) || !isValidTimeStr(startTime)) {
-    throw new Error('Укажите корректную дату и время');
+    throw createAppError('VALIDATION_ERROR', 'Укажите корректную дату и время');
   }
   if (!clientName) {
-    throw new Error('Укажите имя клиента');
+    throw createAppError('VALIDATION_ERROR', 'Укажите имя клиента');
   }
   if (isNaN(durationMin) || durationMin < 10 || durationMin > 600) {
-    throw new Error('Длительность должна быть от 10 до 600 минут');
+    throw createAppError('VALIDATION_ERROR', 'Длительность должна быть от 10 до 600 минут');
   }
   if (isNaN(price) || price < 0 || price > 1000000) {
     price = 0;
@@ -1500,18 +1903,18 @@ function createManualMasterBooking(masterId, payload) {
       }
     }
     if (!serviceTitle) {
-      throw new Error('Укажите название услуги');
+      throw createAppError('VALIDATION_ERROR', 'Укажите название услуги');
     }
 
     var startMin = timeStrToMinutes(startTime);
     var endMin = startMin + durationMin;
     if (endMin > 23 * 60 + 59) {
-      throw new Error('Запись не может заканчиваться позже 23:59');
+      throw createAppError('VALIDATION_ERROR', 'Запись не может заканчиваться позже 23:59');
     }
 
     var allBookings = readSheetObjects('bookings');
     if (hasBookingConflict(allBookings, targetMaster, dateStr, startMin, endMin, 0, '')) {
-      throw new Error('На это время уже есть другая активная запись');
+      throw createAppError('SLOT_TAKEN', 'На это время уже есть другая активная запись');
     }
 
     var record = {
@@ -1533,7 +1936,10 @@ function createManualMasterBooking(masterId, payload) {
       created_at: nowIso()
     };
 
-    appendRowObject('bookings', record);
+    var appended = appendRowObject('bookings', record);
+    var memRow = serializeBooking(record);
+    memRow._row = appended.rowIndex;
+    allBookings.push(memRow);
 
     if (noteText) {
       var phoneDigits = clientPhone.replace(/\D/g, '');
@@ -1541,7 +1947,10 @@ function createManualMasterBooking(masterId, payload) {
       upsertClientNoteUnlocked(targetMaster, noteKey, noteText);
     }
 
-    return serializeBooking(record);
+    return {
+      booking: serializeBooking(record),
+      all_bookings: allBookings
+    };
   });
 }
 
@@ -1705,7 +2114,7 @@ function upsertClientNoteUnlocked(masterId, clientKey, noteText) {
   var key = String(clientKey || '').trim().slice(0, 64);
   var cleanNote = String(noteText || '').trim().slice(0, 500);
   if (!key) {
-    throw new Error('Не указан идентификатор клиента');
+    throw createAppError('VALIDATION_ERROR', 'Не указан идентификатор клиента');
   }
 
   var rows = readSheetObjects('client_notes');
@@ -1756,7 +2165,7 @@ function withScriptLock(callback, timeoutMs) {
   var waitMs = timeoutMs || 15000;
   var acquired = lock.tryLock(waitMs);
   if (!acquired) {
-    throw new Error('Сервер занят, повторите попытку через пару секунд.');
+    throw createAppError('SERVER_BUSY', 'Сервер занят, повторите попытку через пару секунд.');
   }
   try {
     var result = callback();
