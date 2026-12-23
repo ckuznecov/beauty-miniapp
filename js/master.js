@@ -214,17 +214,15 @@
       limitBannerHtml +
       '<div class="card">' +
         '<div class="card__header card__header--tight">' +
-          '<div>' +
-            '<h2 class="card__title">Записи клиентов</h2>' +
-            '<div class="stat-pills">' +
-              '<span class="stat-pill">Сегодня <b>' + buckets.today.length + '</b></span>' +
-              '<span class="stat-pill">Предстоящих <b>' + buckets.upcoming.length + '</b></span>' +
-            '</div>' +
-          '</div>' +
+          '<h2 class="card__title">Записи клиентов</h2>' +
           '<div class="header-actions">' +
             '<button type="button" class="icon-btn" id="btn-refresh-bookings" title="Обновить" aria-label="Обновить">' + ico('refresh', 17) + '</button>' +
             '<button type="button" class="btn btn--primary btn--sm" id="btn-add-manual">' + ico('plus', 15) + '<span>Запись</span></button>' +
           '</div>' +
+        '</div>' +
+        '<div class="stat-pills stat-pills--row">' +
+          '<span class="stat-pill">Сегодня <b>' + buckets.today.length + '</b></span>' +
+          '<span class="stat-pill">Предстоящих <b>' + buckets.upcoming.length + '</b></span>' +
         '</div>' +
       '</div>' +
       filterHtml +
@@ -239,11 +237,11 @@
     var dateLabel = isToday ? 'Сегодня' : utils.formatShortDate(b.date);
     var status = String(b.status || 'confirmed').toLowerCase();
 
-    var badgeHtml = '<span class="badge badge--accent">Подтверждена</span>';
+    var badgeHtml = '<span class="badge badge--compact badge--accent">Подтверждена</span>';
     if (status === 'cancelled') {
-      badgeHtml = '<span class="badge badge--danger">Отменена</span>';
+      badgeHtml = '<span class="badge badge--compact badge--danger">Отменена</span>';
     } else if (status === 'completed') {
-      badgeHtml = '<span class="badge badge--muted">Завершена</span>';
+      badgeHtml = '<span class="badge badge--compact badge--muted">Завершена</span>';
     }
 
     var noteKey = getClientNoteKey(b);
@@ -271,25 +269,26 @@
       contactParts.push('<span class="badge badge--muted">Вручную</span>');
     }
 
-    var reminderHtml = b.client_tg_id && status === 'confirmed' && b.date >= masterState.serverToday
-      ? '<div class="booking-card__footer-meta">' +
-          '<span class="reminder-tag' + (b.reminded_24h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_24h ? 'check' : 'clock', 12) + '<span>24ч</span></span>' +
-          '<span class="reminder-tag' + (b.reminded_2h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_2h ? 'check' : 'clock', 12) + '<span>2ч</span></span>' +
-        '</div>'
+    var reminderTagsHtml = b.client_tg_id && status === 'confirmed' && b.date >= masterState.serverToday
+      ? '<span class="reminder-tag' + (b.reminded_24h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_24h ? 'check' : 'clock', 12) + '<span>24ч</span></span>' +
+        '<span class="reminder-tag' + (b.reminded_2h ? ' reminder-tag--sent' : '') + '">' + ico(b.reminded_2h ? 'check' : 'clock', 12) + '<span>2ч</span></span>'
       : '';
+
+    var footerMetaHtml =
+      '<div class="booking-card__footer-meta">' +
+        badgeHtml +
+        reminderTagsHtml +
+      '</div>';
 
     return (
       '<article class="booking-card booking-card--compact' + (status === 'cancelled' ? ' booking-card--muted' : '') + '" data-open-booking="' + esc(b.id) + '">' +
         '<div class="booking-card__head">' +
           '<div class="booking-card__time">' + esc(dateLabel) + ' · ' + esc(b.start_time + '–' + b.end_time) + '</div>' +
-          '<div class="booking-card__head-right">' +
-            badgeHtml +
-            '<button type="button" class="booking-card__more-btn" data-open-booking-btn="' + esc(b.id) + '" aria-label="Действия">' + ico('more-horizontal', 16) + '</button>' +
-          '</div>' +
+          '<button type="button" class="booking-card__more-btn" data-open-booking-btn="' + esc(b.id) + '" aria-label="Действия">' + ico('more-horizontal', 16) + '</button>' +
         '</div>' +
         '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(formatPrice(b.price)) + '</h3>' +
         '<div class="booking-card__client">' + contactParts.join('') + '</div>' +
-        reminderHtml +
+        footerMetaHtml +
         noteHtml +
       '</article>'
     );

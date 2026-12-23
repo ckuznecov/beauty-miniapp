@@ -480,14 +480,12 @@
       return (
         '<article class="booking-card' + (isCancelled || isPast ? ' booking-card--muted' : '') + '">' +
           '<div class="booking-card__top">' +
-            '<div>' +
-              '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(utils.formatPrice(b.price)) + '</h3>' +
-              '<div class="booking-card__meta-row">' +
-                '<span class="meta-token">' + ico('calendar', 14) + '<span>' + esc(utils.formatShortDate(b.date)) + '</span></span>' +
-                '<span class="meta-token">' + ico('clock', 14) + '<span>' + esc(b.start_time + '–' + b.end_time) + '</span></span>' +
-              '</div>' +
-            '</div>' +
+            '<h3 class="booking-card__title">' + esc(b.service_title) + ' · ' + esc(utils.formatPrice(b.price)) + '</h3>' +
             badgeHtml +
+          '</div>' +
+          '<div class="booking-card__meta-row booking-card__meta-row--full">' +
+            '<span class="meta-token">' + ico('calendar', 14) + '<span>' + esc(utils.formatShortDate(b.date)) + '</span></span>' +
+            '<span class="meta-token">' + ico('clock', 14) + '<span>' + esc(b.start_time + '–' + b.end_time) + '</span></span>' +
           '</div>' +
           addressHtml +
           (canCancel
