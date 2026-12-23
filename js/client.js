@@ -182,7 +182,7 @@
       return '';
     }
     var viralUrl = window.buildViralMasterLink();
-    var brand = (window.APP_CONFIG && window.APP_CONFIG.BRAND_NAME) || 'BeautyOkno';
+    var brand = (window.APP_CONFIG && window.APP_CONFIG.BRAND_NAME) || 'Окошко';
     return (
       '<a href="' + esc(viralUrl) + '" class="viral-card" id="viral-master-link">' +
         '<div class="viral-card__eyebrow">✨ Онлайн-запись работает на ' + esc(brand) + '</div>' +
