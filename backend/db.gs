@@ -1,6 +1,10 @@
 /**
  * BeautyBooking TMA (Окошко) - Database & Core Utilities (Google Sheets)
- * Release v1.1.1:
+ * Release v1.1.2:
+ *  - Batch reminder status updates (markBookingRemindersSentBatch) & permanent 403/400 skip
+ *  - Log sheet rotation (rotateLogsSheet: trim >2500 rows to 2000) & quiet INFO logging
+ *  - Preserves v1.1.1 dynamic header mapping, formula injection guard, flush-in-lock, TZ sync
+ * Previous v1.1.1:
  *  - Dynamic header -> colIndex mapping with schema validation
  *  - Formula injection protection (sanitizeForSheet) & safe phone normalization
  *  - Range-based writes with explicit '@' formatting (fixes 1000th-row bug)
@@ -230,6 +234,48 @@ function toBool(val, defaultVal) {
     }
   }
   return typeof defaultVal === 'boolean' ? defaultVal : false;
+}
+
+/**
+ * Returns true for any handled reminder cell value (true, 'TRUE', 'failed_403', 'failed_400', etc.).
+ * Only empty cells and explicit false/0 are considered unhandled.
+ */
+function isReminderHandled(rawVal) {
+  if (rawVal === null || typeof rawVal === 'undefined' || rawVal === '') {
+    return false;
+  }
+  if (rawVal === true || rawVal === 1) {
+    return true;
+  }
+  if (rawVal === false || rawVal === 0) {
+    return false;
+  }
+  var str = unsanitizeFromSheet(rawVal).trim().toLowerCase();
+  if (!str || str === 'false' || str === '0' || str === 'no') {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Preserves raw failed_* markers on status updates while normalizing standard booleans.
+ */
+function preserveReminderCell(rawVal) {
+  if (rawVal === true || rawVal === false) {
+    return rawVal;
+  }
+  var str = unsanitizeFromSheet(rawVal).trim();
+  if (!str) {
+    return false;
+  }
+  var lower = str.toLowerCase();
+  if (lower === 'true' || lower === '1') {
+    return true;
+  }
+  if (lower === 'false' || lower === '0') {
+    return false;
+  }
+  return str;
 }
 
 function normalizeDateCell(val) {
@@ -1309,14 +1355,6 @@ function createClientBooking(tgUser, payload) {
     var nextUsed = planUsage.used_this_month + 1;
     var justHitLimit = !planUsage.is_pro && nextUsed >= planUsage.monthly_limit;
 
-    logEvent('INFO', 'db.createClientBooking', 'Booking created', {
-      booking_id: record.id,
-      master_id: masterId,
-      date: dateStr,
-      start_time: startTime,
-      monthly_used: nextUsed
-    });
-
     return {
       booking: serializeBooking(record),
       master: master,
@@ -1354,14 +1392,11 @@ function cancelClientBooking(tgUser, bookingId) {
 
       var updated = serializeBooking(r);
       updated.status = 'cancelled';
+      updated.reminded_24h = preserveReminderCell(r.reminded_24h);
+      updated.reminded_2h = preserveReminderCell(r.reminded_2h);
       updateRowObject('bookings', r._row, updated);
 
       var masterRow = findMasterByTgId(updated.master_id);
-      logEvent('INFO', 'db.cancelClientBooking', 'Client cancelled booking', {
-        booking_id: updated.id,
-        master_id: updated.master_id
-      });
-
       return {
         booking: updated,
         master: masterRow ? serializeMaster(masterRow) : null
@@ -1412,15 +1447,11 @@ function updateMasterBookingStatus(masterId, bookingId, nextStatus) {
       }
 
       updated.status = status;
+      updated.reminded_24h = preserveReminderCell(r.reminded_24h);
+      updated.reminded_2h = preserveReminderCell(r.reminded_2h);
       updateRowObject('bookings', r._row, updated);
 
       var masterRow = findMasterByTgId(targetMaster);
-      logEvent('INFO', 'db.updateMasterBookingStatus', 'Status updated by master', {
-        booking_id: targetId,
-        from: prevStatus,
-        to: status
-      });
-
       return {
         booking: updated,
         prev_status: prevStatus,
@@ -1510,23 +1541,20 @@ function createManualMasterBooking(masterId, payload) {
       upsertClientNoteUnlocked(targetMaster, noteKey, noteText);
     }
 
-    logEvent('INFO', 'db.createManualMasterBooking', 'Manual booking created', {
-      booking_id: record.id,
-      master_id: targetMaster,
-      date: dateStr,
-      start_time: startTime
-    });
-
     return serializeBooking(record);
   });
 }
 
 /* ============================ REMINDERS DB ============================ */
 
+/**
+ * Finds confirmed Telegram bookings due for 24h or 2h reminder.
+ * Skips any non-empty handled value in reminded_24h / reminded_2h (including failed_403 / failed_400).
+ */
 function findDueBookingReminders() {
   var nowMs = Date.now();
   var todayStr = todayDateStr();
-  var bookings = readSheetObjects('bookings');
+  var rawBookings = readSheetObjects('bookings');
   var mastersRows = readSheetObjects('masters');
   var mastersById = {};
 
@@ -1536,8 +1564,9 @@ function findDueBookingReminders() {
   }
 
   var due = [];
-  for (var i = 0; i < bookings.length; i++) {
-    var b = serializeBooking(bookings[i]);
+  for (var i = 0; i < rawBookings.length; i++) {
+    var raw = rawBookings[i];
+    var b = serializeBooking(raw);
     if (String(b.status).toLowerCase() !== 'confirmed') {
       continue;
     }
@@ -1557,16 +1586,18 @@ function findDueBookingReminders() {
       continue;
     }
 
+    var handled2h = isReminderHandled(raw.reminded_2h);
+    var handled24h = isReminderHandled(raw.reminded_24h);
     var master = mastersById[b.master_id] || { tg_id: b.master_id, name: 'Мастер', address: '', note_for_clients: '' };
 
     // 2h reminder window: 15 min .. 150 min (2.5 hours) before visit
-    if (!b.reminded_2h && diffMin >= 15 && diffMin <= 150) {
+    if (!handled2h && diffMin >= 15 && diffMin <= 150) {
       due.push({ type: '2h', diff_min: diffMin, booking: b, master: master });
       continue;
     }
 
     // 24h reminder window: 20 hours .. 25 hours before visit
-    if (!b.reminded_24h && diffMin >= 1200 && diffMin <= 1500) {
+    if (!handled24h && diffMin >= 1200 && diffMin <= 1500) {
       due.push({ type: '24h', diff_min: diffMin, booking: b, master: master });
     }
   }
@@ -1574,24 +1605,76 @@ function findDueBookingReminders() {
   return due;
 }
 
-function markBookingReminderSent(bookingId, reminderType) {
-  var targetId = String(bookingId || '').trim();
+/**
+ * Batch-updates reminded_24h / reminded_2h cells in a single ScriptLock & single sheet read.
+ * updates: [{ booking_id: string, type: '24h'|'2h', value: true|'failed_403'|'failed_400' }]
+ */
+function markBookingRemindersSentBatch(updates) {
+  if (!Array.isArray(updates) || updates.length === 0) {
+    return 0;
+  }
+
   return withScriptLock(function () {
+    var sheet = getSheet('bookings');
+    var meta = getSheetHeaderMap('bookings', sheet);
     var rows = readSheetObjects('bookings');
+    var rowById = {};
+
     for (var i = 0; i < rows.length; i++) {
-      if (String(rows[i].id) === targetId) {
-        var updated = serializeBooking(rows[i]);
-        if (reminderType === '2h') {
-          updated.reminded_2h = true;
-          updated.reminded_24h = true;
-        } else if (reminderType === '24h') {
-          updated.reminded_24h = true;
-        }
-        updateRowObject('bookings', rows[i]._row, updated);
-        return true;
+      var bid = String(rows[i].id || '').trim();
+      if (bid) {
+        rowById[bid] = rows[i];
       }
     }
-    return false;
+
+    var col24 = meta.map.reminded_24h + 1;
+    var col2 = meta.map.reminded_2h + 1;
+    var updatedCount = 0;
+
+    for (var u = 0; u < updates.length; u++) {
+      var item = updates[u];
+      if (!item || !item.booking_id) {
+        continue;
+      }
+      var rowObj = rowById[String(item.booking_id).trim()];
+      if (!rowObj) {
+        continue;
+      }
+
+      var valToWrite = typeof item.value === 'string'
+        ? sanitizeForSheet(item.value)
+        : (typeof item.value !== 'undefined' ? item.value : true);
+      var isStringVal = typeof valToWrite === 'string';
+
+      if (item.type === '2h') {
+        var cell2 = sheet.getRange(rowObj._row, col2);
+        if (isStringVal) {
+          cell2.setNumberFormat('@');
+        }
+        cell2.setValue(valToWrite);
+
+        if (!isReminderHandled(rowObj.reminded_24h)) {
+          var cell24 = sheet.getRange(rowObj._row, col24);
+          if (isStringVal) {
+            cell24.setNumberFormat('@');
+          }
+          cell24.setValue(valToWrite);
+          rowObj.reminded_24h = valToWrite;
+        }
+        rowObj.reminded_2h = valToWrite;
+        updatedCount++;
+      } else if (item.type === '24h') {
+        var c24 = sheet.getRange(rowObj._row, col24);
+        if (isStringVal) {
+          c24.setNumberFormat('@');
+        }
+        c24.setValue(valToWrite);
+        rowObj.reminded_24h = valToWrite;
+        updatedCount++;
+      }
+    }
+
+    return updatedCount;
   });
 }
 
@@ -1703,4 +1786,31 @@ function logEvent(level, source, message, payload) {
   } catch (err) {
     Logger.log('logEvent failed: ' + err.message);
   }
+}
+
+/**
+ * Rotates logs sheet when data rows exceed thresholdRows (default 2500),
+ * deleting oldest top rows and keeping the newest maxKeepRows (default 2000).
+ */
+function rotateLogsSheet(maxKeepRows, thresholdRows) {
+  var keep = maxKeepRows || 2000;
+  var threshold = thresholdRows || 2500;
+  var sheet = getSheet('logs');
+  var dataRows = sheet.getLastRow() - 1;
+  if (dataRows <= threshold) {
+    return { rotated: false, remaining: Math.max(0, dataRows) };
+  }
+
+  return withScriptLock(function () {
+    var freshSheet = getSheet('logs');
+    var currentDataRows = freshSheet.getLastRow() - 1;
+    if (currentDataRows <= threshold) {
+      return { rotated: false, remaining: Math.max(0, currentDataRows) };
+    }
+    var deleteCount = currentDataRows - keep;
+    if (deleteCount > 0) {
+      freshSheet.deleteRows(2, deleteCount);
+    }
+    return { rotated: true, deleted: deleteCount, remaining: keep };
+  });
 }

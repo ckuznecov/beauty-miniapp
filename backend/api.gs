@@ -1,15 +1,16 @@
 /**
  * BeautyBooking TMA (Окошко) - HTTP Entrypoints, Security & API Router
- * Release v1.1.1:
+ * Release v1.1.2:
+ *  - Webhook update_id deduplication via CacheService (600s TTL)
  *  - Constant-time WEBHOOK_SECRET verification on incoming Telegram webhooks
- *  - SemVer 1.1.1
+ *  - SemVer 1.1.2
  */
 
 function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.1.1',
+    version: '1.1.2',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -38,6 +39,10 @@ function doPost(e) {
         return jsonResponse({ ok: false, error: 'Unauthorized webhook' });
       }
 
+      if (isDuplicateTelegramUpdate(payload.update_id)) {
+        return HtmlService.createHtmlOutput('OK');
+      }
+
       handleTelegramUpdate(payload);
       return HtmlService.createHtmlOutput('OK');
     }
@@ -53,9 +58,29 @@ function doPost(e) {
   }
 }
 
+
+/**
+ * Deduplicates Telegram webhook deliveries using ScriptCache (600s TTL).
+ * Returns true if this update_id was already accepted recently.
+ */
+function isDuplicateTelegramUpdate(updateId) {
+  try {
+    var key = 'tg_upd_' + String(updateId);
+    var cache = CacheService.getScriptCache();
+    if (cache.get(key)) {
+      return true;
+    }
+    cache.put(key, '1', 600);
+    return false;
+  } catch (err) {
+    Logger.log('isDuplicateTelegramUpdate cache error: ' + err.message);
+    return false;
+  }
+}
+
 function routeApiAction(action, initData, data) {
   if (action === 'ping') {
-    return { ok: true, pong: true, version: '1.1.1', timestamp: nowIso() };
+    return { ok: true, pong: true, version: '1.1.2', timestamp: nowIso() };
   }
 
   var auth = verifyTelegramInitData(initData);
