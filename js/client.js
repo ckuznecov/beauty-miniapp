@@ -168,11 +168,36 @@
     }
   }
 
+  function syncClientBackButton() {
+    if (!window.AppUI || typeof window.AppUI.setBackHandler !== 'function') {
+      return;
+    }
+    if (clientState.activeTab === 'book' && (clientState.step === 2 || clientState.step === 3)) {
+      window.AppUI.setBackHandler(function () {
+        if (clientState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
+        window.AppUI.haptic.impact('light');
+        clientState.pendingIdempotencyKey = '';
+        if (clientState.step === 3) {
+          clientState.step = 2;
+        } else {
+          clientState.step = 1;
+          clientState.selectedTime = '';
+        }
+        render();
+      });
+      return;
+    }
+    window.AppUI.setBackHandler(null);
+  }
+
   function render() {
     if (!isClientScreenActive()) {
       return;
     }
     updateHeader();
+    syncClientBackButton();
     var container = document.getElementById('client-content');
     var activeCount = getActiveMyBookingsCount();
     var myLabel = activeCount > 0 ? ('Мои записи (' + activeCount + ')') : 'Мои записи';
@@ -500,7 +525,7 @@
           '<div class="info-row"><span class="info-row__label">Дата</span><span class="info-row__value">' + esc(utils.formatShortDate(b.date)) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Время</span><span class="info-row__value">' + esc(b.start_time + ' – ' + b.end_time + (getMasterTimezone() !== 'Europe/Moscow' ? (' (' + window.getTimezoneMeta(getMasterTimezone()).utc + ')') : '')) + '</span></div>' +
           '<div class="info-row"><span class="info-row__label">Стоимость</span><span class="info-row__value">' + esc(utils.formatPrice(b.price)) + '</span></div>' +
-          (m.address ? '<div class="info-row"><span class="info-row__label">Адрес</span><span class="info-row__value">' + esc(m.address) + '</span></div>' : '') +
+          (m.address ? '<div class="info-row' + (m.address.length > 28 ? ' info-row--stacked' : '') + '"><span class="info-row__label">Адрес</span><span class="info-row__value">' + esc(m.address) + '</span></div>' : '') +
         '</div>' +
         (m.note_for_clients
           ? '<div class="client-note-box" style="text-align:left;margin-top:12px;">' + ico('file-text', 15) + '<span>' + esc(m.note_for_clients) + '</span></div>'
@@ -785,6 +810,7 @@
     window.AppUI.setBusy(true);
     setStep3ControlsDisabled(true);
     btn.disabled = true;
+    btn.classList.add('is-loading');
     btn.textContent = 'Оформляем запись…';
 
     try {
@@ -861,6 +887,7 @@
       setStep3ControlsDisabled(false);
       if (btn && btn.isConnected) {
         btn.disabled = false;
+        btn.classList.remove('is-loading');
         btn.textContent = 'Подтвердить запись';
       }
     }
@@ -923,6 +950,7 @@
       window.AppUI.setBusy(true);
       keepBtn.disabled = true;
       btn.disabled = true;
+      btn.classList.add('is-loading');
       btn.textContent = 'Отмена…';
 
       try {
@@ -958,6 +986,7 @@
         }
         if (btn && btn.isConnected) {
           btn.disabled = false;
+          btn.classList.remove('is-loading');
           btn.textContent = 'Отменить';
         }
       }

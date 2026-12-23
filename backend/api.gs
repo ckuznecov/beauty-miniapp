@@ -1,6 +1,10 @@
 /**
  * BeautyBooking TMA (Окошко) - HTTP Entrypoints, Security & API Router
- * Release v1.2.0:
+ * Release v1.2.2:
+ *  - Russian user-friendly error messages in verifyTelegramInitData()
+ *  - Public master.tg_username exposed in handleClientBootstrap() when available
+ *  - SemVer 1.2.2
+ * Previous v1.2.0:
  *  - Master timezone propagated to all bootstrap/mutation responses & date/time helpers
  *  - SemVer 1.2.0
  * Previous v1.1.3:
@@ -15,7 +19,7 @@ function doGet(e) {
   return jsonResponse({
     ok: true,
     service: 'BeautyBooking TMA API',
-    version: '1.2.0',
+    version: '1.2.2',
     timezone: APP_CONFIG.TIMEZONE,
     timestamp: nowIso()
   });
@@ -350,6 +354,7 @@ function handleClientBootstrap(tgUser, data) {
     user: serializeTgUser(tgUser),
     master: {
       tg_id: master.tg_id,
+      tg_username: sanitizePublicUsername(masterRow.tg_username || master.tg_username || ''),
       name: master.name,
       specialty: master.specialty,
       address: master.address,
@@ -437,16 +442,21 @@ function serializeTgUser(user) {
   };
 }
 
+function sanitizePublicUsername(raw) {
+  var clean = String(raw || '').replace(/^@/, '').trim();
+  return /^[A-Za-z0-9_]{3,32}$/.test(clean) ? clean : '';
+}
+
 function verifyTelegramInitData(initDataStr) {
   try {
     if (!initDataStr || typeof initDataStr !== 'string') {
-      return { valid: false, error: 'Missing Telegram initData' };
+      return { valid: false, error: 'Не удалось проверить сессию Telegram — откройте приложение через бота' };
     }
 
     var params = parseQueryString(initDataStr);
     var receivedHash = params.hash || '';
     if (!receivedHash) {
-      return { valid: false, error: 'Missing hash in initData' };
+      return { valid: false, error: 'Не удалось проверить сессию Telegram — откройте приложение через бота' };
     }
 
     var keys = Object.keys(params).filter(function (k) {
@@ -467,18 +477,18 @@ function verifyTelegramInitData(initDataStr) {
 
     if (!constantTimeEquals(calculatedHash, receivedHash.toLowerCase())) {
       logEvent('WARN', 'api.verifyTelegramInitData', 'Invalid initData signature', {});
-      return { valid: false, error: 'Invalid Telegram signature' };
+      return { valid: false, error: 'Не удалось проверить сессию Telegram — откройте приложение через бота' };
     }
 
     var authDate = Number(params.auth_date || 0);
     var nowSec = Math.floor(Date.now() / 1000);
     if (!authDate || Math.abs(nowSec - authDate) > APP_CONFIG.INIT_DATA_MAX_AGE_SEC) {
-      return { valid: false, error: 'Telegram session expired, please reopen app' };
+      return { valid: false, error: 'Сессия устарела — закройте и откройте приложение заново' };
     }
 
     var user = params.user ? JSON.parse(params.user) : null;
     if (!user || !user.id) {
-      return { valid: false, error: 'User object missing in initData' };
+      return { valid: false, error: 'Не удалось определить профиль Telegram — откройте приложение через бота' };
     }
 
     return {
@@ -489,7 +499,7 @@ function verifyTelegramInitData(initDataStr) {
     };
   } catch (err) {
     logEvent('ERROR', 'api.verifyTelegramInitData', err.message, {});
-    return { valid: false, error: 'Failed to validate Telegram auth' };
+    return { valid: false, error: 'Не удалось проверить сессию Telegram — откройте приложение через бота' };
   }
 }
 

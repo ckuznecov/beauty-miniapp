@@ -174,6 +174,9 @@
   }
 
   function renderActiveTab() {
+    if (window.AppUI && typeof window.AppUI.setBackHandler === 'function') {
+      window.AppUI.setBackHandler(null);
+    }
     if (masterState.activeTab === 'bookings') {
       renderBookingsTab();
       return;
@@ -383,6 +386,7 @@
       var btn = e.currentTarget;
       window.AppUI.haptic.impact('light');
       btn.disabled = true;
+      btn.classList.add('is-spinning');
       try {
         var res = await window.API.masterGetBookings();
         masterState.planUsage = res.plan_usage || masterState.planUsage;
@@ -400,6 +404,7 @@
         endMasterAction();
         if (btn && btn.isConnected) {
           btn.disabled = false;
+          btn.classList.remove('is-spinning');
         }
         window.AppUI.showToast('Ошибка: ' + err.message);
       }
@@ -586,6 +591,7 @@
     }
     if (btnEl) {
       btnEl.disabled = true;
+      btnEl.classList.add('is-loading');
     }
     try {
       var res = await window.API.masterUpdateBookingStatus(bookingId, nextStatus);
@@ -605,6 +611,7 @@
       endMasterAction();
       if (btnEl && btnEl.isConnected) {
         btnEl.disabled = false;
+        btnEl.classList.remove('is-loading');
       }
       window.AppUI.showToast('Ошибка: ' + err.message);
     }
@@ -663,6 +670,7 @@
       var text = document.getElementById('cn-text').value.trim();
 
       saveBtn.disabled = true;
+      saveBtn.classList.add('is-loading');
       if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
@@ -681,6 +689,7 @@
         if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
         if (saveBtn && saveBtn.isConnected) {
           saveBtn.disabled = false;
+          saveBtn.classList.remove('is-loading');
           saveBtn.textContent = 'Сохранить';
         }
       }
@@ -784,6 +793,7 @@
       };
 
       saveBtn.disabled = true;
+      saveBtn.classList.add('is-loading');
       if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
@@ -807,6 +817,7 @@
         if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
         if (saveBtn && saveBtn.isConnected) {
           saveBtn.disabled = false;
+          saveBtn.classList.remove('is-loading');
           saveBtn.textContent = 'Добавить';
         }
       }
@@ -1083,6 +1094,7 @@
       }
 
       btn.disabled = true;
+      btn.classList.add('is-loading');
       btn.textContent = 'Сохранение…';
       try {
         var res = await window.API.masterSaveWeeklySchedule(masterState.weeklyDraft);
@@ -1103,6 +1115,7 @@
         window.AppUI.showToast('Ошибка: ' + err.message);
         if (btn && btn.isConnected) {
           btn.disabled = false;
+          btn.classList.remove('is-loading');
           btn.textContent = 'Сохранить график';
         }
       }
@@ -1234,6 +1247,7 @@
       };
 
       saveBtn.disabled = true;
+      saveBtn.classList.add('is-loading');
       if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
@@ -1256,6 +1270,7 @@
         if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
         if (saveBtn && saveBtn.isConnected) {
           saveBtn.disabled = false;
+          saveBtn.classList.remove('is-loading');
           saveBtn.textContent = 'Сохранить';
         }
       }
@@ -1463,6 +1478,7 @@
       }
 
       saveBtn.disabled = true;
+      saveBtn.classList.add('is-loading');
       saveBtn.textContent = 'Сохранение…';
       try {
         var res = await window.API.masterSaveProfile(payload);
@@ -1477,6 +1493,7 @@
         endMasterAction();
         if (saveBtn && saveBtn.isConnected) {
           saveBtn.disabled = false;
+          saveBtn.classList.remove('is-loading');
           saveBtn.textContent = 'Сохранить профиль';
         }
       }
@@ -1681,6 +1698,7 @@
       };
 
       saveBtn.disabled = true;
+      saveBtn.classList.add('is-loading');
       if (cancelBtn) { cancelBtn.disabled = true; }
       saveBtn.textContent = 'Сохранение…';
       try {
@@ -1699,6 +1717,7 @@
         if (cancelBtn && cancelBtn.isConnected) { cancelBtn.disabled = false; }
         if (saveBtn && saveBtn.isConnected) {
           saveBtn.disabled = false;
+          saveBtn.classList.remove('is-loading');
           saveBtn.textContent = 'Сохранить';
         }
       }

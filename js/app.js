@@ -1,5 +1,5 @@
 /**
- * Okoshko TMA - Application Bootstrap, Theme Sync, Haptics, Modal & Router (v1.1.4)
+ * Okoshko TMA - Application Bootstrap, Native Telegram Stack, Theme Sync, Haptics, Modal & Router (v1.2.2)
  */
 (function () {
   var state = {
@@ -15,6 +15,8 @@
   var erudaBootstrapped = false;
   var isBootstrapping = false;
   var isSubmitting = false;
+  var backHandler = null;
+  var backButtonBound = false;
 
   /**
    * Safe wrapper for Telegram WebApp HapticFeedback.
@@ -112,6 +114,50 @@
     document.head.appendChild(script);
   }
 
+  function isModalOpen() {
+    var backdrop = document.getElementById('modal-backdrop');
+    return Boolean(backdrop && backdrop.classList.contains('modal-backdrop--open'));
+  }
+
+  function handleNativeBackClick() {
+    if (isSubmitting) {
+      return;
+    }
+    if (isModalOpen()) {
+      haptic.impact('light');
+      closeModal(false);
+      return;
+    }
+    if (typeof backHandler === 'function') {
+      backHandler();
+    }
+  }
+
+  /**
+   * Synchronizes Telegram.WebApp.BackButton visibility with current modal / wizard state.
+   */
+  function syncBackButton() {
+    var tg = state.tg;
+    if (!tg || !tg.BackButton) {
+      return;
+    }
+    try {
+      var shouldShow = isModalOpen() || typeof backHandler === 'function';
+      if (shouldShow) {
+        tg.BackButton.show();
+      } else {
+        tg.BackButton.hide();
+      }
+    } catch (err) {
+      console.warn('[BackButton] Sync warning:', err.message);
+    }
+  }
+
+  function setBackHandler(fn) {
+    backHandler = typeof fn === 'function' ? fn : null;
+    syncBackButton();
+  }
+
   function initTelegramWebApp() {
     var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     state.tg = tg;
@@ -124,7 +170,20 @@
 
     tg.ready();
     tg.expand();
+    if (typeof tg.disableVerticalSwipes === 'function') {
+      try {
+        tg.disableVerticalSwipes();
+      } catch (err) {
+        console.warn('[Telegram] disableVerticalSwipes warning:', err.message);
+      }
+    }
     syncTelegramTheme(tg);
+
+    if (tg.BackButton && typeof tg.BackButton.onClick === 'function' && !backButtonBound) {
+      backButtonBound = true;
+      tg.BackButton.onClick(handleNativeBackClick);
+      syncBackButton();
+    }
 
     if (typeof tg.onEvent === 'function') {
       tg.onEvent('themeChanged', function () {
@@ -138,7 +197,7 @@
     document.documentElement.setAttribute('data-theme', scheme);
     try {
       var bgHex = scheme === 'dark' ? '#14121D' : '#F4F2F7';
-      var headerHex = scheme === 'dark' ? '#181622' : '#FFFFFF';
+      var headerHex = scheme === 'dark' ? '#14121D' : '#FFFFFF';
       if (typeof tg.setBackgroundColor === 'function') {
         tg.setBackgroundColor(bgHex);
       }
@@ -162,6 +221,12 @@
     for (var i = 0; i < screens.length; i++) {
       screens[i].classList.toggle('screen--active', screens[i].id === screenId);
     }
+    document.body.classList.toggle('role-client', screenId === 'screen-client');
+    document.body.classList.toggle('role-master', screenId === 'screen-master');
+    if (screenId !== 'screen-client') {
+      backHandler = null;
+    }
+    syncBackButton();
   }
 
   function showError(title, message) {
@@ -196,6 +261,7 @@
     if (closeBtn) {
       closeBtn.disabled = isSubmitting;
     }
+    syncBackButton();
   }
 
   function isBusy() {
@@ -207,11 +273,20 @@
     modalClearTimer = null;
 
     var backdrop = document.getElementById('modal-backdrop');
+    var sheet = backdrop ? backdrop.querySelector('.modal-sheet') : null;
+    if (sheet) {
+      sheet.classList.remove('modal-sheet--dragging');
+      sheet.style.transform = '';
+      sheet.scrollTop = 0;
+    }
+
     document.getElementById('modal-title').textContent = title || '';
     document.getElementById('modal-body').innerHTML = bodyHtml || '';
     backdrop.classList.add('modal-backdrop--open');
     backdrop.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('modal-open');
     haptic.impact('light');
+    syncBackButton();
   }
 
   function closeModal(force) {
@@ -219,8 +294,16 @@
       return;
     }
     var backdrop = document.getElementById('modal-backdrop');
+    var sheet = backdrop ? backdrop.querySelector('.modal-sheet') : null;
+    if (sheet) {
+      sheet.classList.remove('modal-sheet--dragging');
+      sheet.style.transform = '';
+    }
     backdrop.classList.remove('modal-backdrop--open');
     backdrop.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('modal-open');
+    syncBackButton();
+
     clearTimeout(modalClearTimer);
     modalClearTimer = setTimeout(function () {
       modalClearTimer = null;
@@ -228,6 +311,127 @@
         document.getElementById('modal-body').innerHTML = '';
       }
     }, 240);
+  }
+
+  /**
+   * Enables native swipe-down gesture on modal handle/header without interfering with body scroll.
+   */
+  function bindModalSwipe() {
+    var backdrop = document.getElementById('modal-backdrop');
+    var sheet = backdrop ? backdrop.querySelector('.modal-sheet') : null;
+    if (!sheet) {
+      return;
+    }
+
+    var dragging = false;
+    var startY = 0;
+    var currentDeltaY = 0;
+
+    sheet.addEventListener('touchstart', function (e) {
+      if (isSubmitting || !isModalOpen() || !e.touches || e.touches.length !== 1) {
+        return;
+      }
+      var target = e.target;
+      var inHeaderOrHandle = Boolean(target.closest('.modal-sheet__handle') || target.closest('.modal-sheet__header'));
+      if (!inHeaderOrHandle || target.closest('#modal-close')) {
+        return;
+      }
+      dragging = true;
+      startY = e.touches[0].clientY;
+      currentDeltaY = 0;
+      sheet.classList.add('modal-sheet--dragging');
+    }, { passive: true });
+
+    sheet.addEventListener('touchmove', function (e) {
+      if (!dragging || !e.touches || e.touches.length !== 1) {
+        return;
+      }
+      var deltaY = e.touches[0].clientY - startY;
+      if (deltaY > 0) {
+        currentDeltaY = deltaY;
+        sheet.style.transform = 'translateY(' + Math.round(deltaY) + 'px)';
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+      } else {
+        currentDeltaY = 0;
+        sheet.style.transform = 'translateY(0px)';
+      }
+    }, { passive: false });
+
+    function finishDrag() {
+      if (!dragging) {
+        return;
+      }
+      dragging = false;
+      sheet.classList.remove('modal-sheet--dragging');
+      if (currentDeltaY > 80 && !isSubmitting) {
+        sheet.style.transform = '';
+        haptic.impact('light');
+        closeModal(false);
+      } else {
+        sheet.style.transform = '';
+      }
+      currentDeltaY = 0;
+    }
+
+    sheet.addEventListener('touchend', finishDrag, { passive: true });
+    sheet.addEventListener('touchcancel', finishDrag, { passive: true });
+  }
+
+  /**
+   * Hides bottom-nav on Android/iOS when virtual keyboard is open.
+   */
+  function bindKeyboardDetection() {
+    var baselineHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    var inputFocused = false;
+    var focusOutTimer = null;
+
+    function isEditableTarget(el) {
+      if (!el || !el.tagName) {
+        return false;
+      }
+      var tag = el.tagName.toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'SELECT') {
+        return true;
+      }
+      if (tag === 'INPUT') {
+        var type = String(el.type || 'text').toLowerCase();
+        return type !== 'checkbox' && type !== 'radio' && type !== 'button' && type !== 'submit';
+      }
+      return false;
+    }
+
+    function updateKeyboardClass() {
+      var vpHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+      if (!inputFocused && vpHeight > baselineHeight) {
+        baselineHeight = vpHeight;
+      }
+      var shrunk = (baselineHeight - vpHeight) > 120;
+      document.body.classList.toggle('keyboard-open', inputFocused || shrunk);
+    }
+
+    document.addEventListener('focusin', function (e) {
+      if (isEditableTarget(e.target)) {
+        clearTimeout(focusOutTimer);
+        inputFocused = true;
+        updateKeyboardClass();
+      }
+    });
+
+    document.addEventListener('focusout', function (e) {
+      if (isEditableTarget(e.target)) {
+        clearTimeout(focusOutTimer);
+        focusOutTimer = setTimeout(function () {
+          inputFocused = isEditableTarget(document.activeElement);
+          updateKeyboardClass();
+        }, 120);
+      }
+    });
+
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', updateKeyboardClass);
+    }
   }
 
   function escapeHtml(str) {
@@ -323,6 +527,9 @@
         }
       });
     }
+
+    bindModalSwipe();
+    bindKeyboardDetection();
   }
 
   /**
@@ -394,6 +601,8 @@
     closeModal: closeModal,
     setBusy: setBusy,
     isBusy: isBusy,
+    syncBackButton: syncBackButton,
+    setBackHandler: setBackHandler,
     haptic: haptic,
     getState: function () {
       return state;

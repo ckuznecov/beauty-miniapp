@@ -5,14 +5,14 @@
 :root {
   color-scheme: light;
 
-  /* Brand Accent (identical across Light & Dark themes) */
-  --accent: #8B7CF6;
+  /* Brand Accent (WCAG AA contrast tuned for Light theme) */
+  --accent: #6D5CE7;
   --accent-deep: #6D5CE7;
-  --accent-gradient: linear-gradient(135deg, #8B7CF6 0%, #6D5CE7 100%);
+  --accent-gradient: linear-gradient(135deg, #7462ED 0%, #5B4AD4 100%);
   --accent-text: #FFFFFF;
-  --accent-soft: rgba(139, 124, 246, 0.13);
-  --accent-border: rgba(139, 124, 246, 0.28);
-  --accent-glow: 0 6px 18px rgba(109, 92, 231, 0.26);
+  --accent-soft: rgba(109, 92, 231, 0.12);
+  --accent-border: rgba(109, 92, 231, 0.28);
+  --accent-glow: 0 6px 18px rgba(91, 74, 212, 0.28);
 
   /* Light Theme Palette */
   --bg: #F4F2F7;
@@ -20,8 +20,8 @@
   --surface: #FFFFFF;
   --surface-elevated: #FFFFFF;
   --surface-input: #F6F4FA;
-  --header-bg: rgba(255, 255, 255, 0.88);
-  --nav-bg: rgba(255, 255, 255, 0.88);
+  --header-bg: #FFFFFF;
+  --nav-bg: rgba(255, 255, 255, 0.92);
   --text: #181622;
   --hint: #6B687A;
   --link: #6D5CE7;
@@ -44,7 +44,7 @@
   /* Typography & Radii */
   --font-display: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-body: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --radius-sm: 11px;
   --radius-md: 16px;
@@ -56,13 +56,17 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
+  --accent: #8B7CF6;
+  --accent-deep: #6D5CE7;
+  --accent-gradient: linear-gradient(135deg, #8B7CF6 0%, #6D5CE7 100%);
+
   --bg: #14121D;
   --bg-secondary: #181622;
   --surface: rgba(255, 255, 255, 0.045);
   --surface-elevated: #1E1B2B;
   --surface-input: rgba(255, 255, 255, 0.06);
-  --header-bg: rgba(20, 18, 29, 0.84);
-  --nav-bg: rgba(20, 18, 29, 0.82);
+  --header-bg: #14121D;
+  --nav-bg: rgba(20, 18, 29, 0.88);
   --text: #F4F3F8;
   --hint: #9B96AE;
   --link: #A89BFA;
@@ -106,7 +110,8 @@ body {
 }
 
 .app-shell {
-  min-height: 100vh;
+  min-height: 100dvh;
+  min-height: var(--tg-viewport-stable-height, 100dvh);
   max-width: 540px;
   margin: 0 auto;
   position: relative;
@@ -125,7 +130,8 @@ body {
 /* =========================== SCREENS =========================== */
 .screen {
   display: none;
-  min-height: 100vh;
+  min-height: 100dvh;
+  min-height: var(--tg-viewport-stable-height, 100dvh);
   flex-direction: column;
 }
 
@@ -232,7 +238,7 @@ body {
   background: var(--header-bg);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  padding: 14px 16px 13px;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 16px 13px;
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
@@ -320,9 +326,9 @@ body {
 }
 
 .segmented__btn--active {
-  background: var(--accent);
+  background: var(--accent-gradient);
   color: var(--accent-text);
-  box-shadow: 0 3px 10px rgba(139, 124, 246, 0.28);
+  box-shadow: 0 3px 10px rgba(91, 74, 212, 0.28);
 }
 
 /* =========================== STEPPER =========================== */
@@ -451,11 +457,22 @@ body {
 .info-row {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   padding-bottom: 9px;
   border-bottom: 1px solid var(--border);
   font-size: 14px;
+}
+
+.info-row--stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.info-row--stacked .info-row__value {
+  text-align: left;
+  width: 100%;
 }
 
 .info-row:last-child {
@@ -626,7 +643,7 @@ body {
   background: var(--surface-input);
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 15px;
+  font-size: 16px;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -692,7 +709,7 @@ body {
 
 .input--time {
   padding: 7px 6px;
-  font-size: 14px;
+  font-size: 16px;
   text-align: center;
 }
 
@@ -724,9 +741,9 @@ body {
 }
 
 .chip--active {
-  background: var(--accent);
+  background: var(--accent-gradient);
   color: var(--accent-text);
-  border-color: var(--accent);
+  border-color: transparent;
 }
 
 /* =========================== WEEKLY SCHEDULE =========================== */
@@ -1460,7 +1477,7 @@ body {
 .modal-sheet {
   width: 100%;
   max-width: 540px;
-  max-height: 90vh;
+  max-height: 88dvh;
   overflow-y: auto;
   background: var(--surface-elevated);
   border-top: 1px solid var(--border-strong);
@@ -2039,4 +2056,80 @@ body {
   color: var(--accent);
   background: var(--accent-soft);
   border-color: var(--accent-border);
+}
+
+/* ==========================================================================
+   Release v1.2.2 — Native TMA Viewport, Keyboard, Modal Swipe & Spinners
+   ========================================================================== */
+
+body.modal-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body.keyboard-open .bottom-nav {
+  transform: translate(-50%, 120%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.keyboard-open .screen-content {
+  padding-bottom: calc(var(--safe-bottom) + 24px);
+}
+
+.bottom-nav {
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+body.role-client .toast {
+  bottom: calc(var(--safe-bottom, 0px) + 18px);
+}
+
+.modal-sheet--dragging {
+  transition: none !important;
+}
+
+.modal-sheet__handle,
+.modal-sheet__header {
+  touch-action: none;
+}
+
+.pick-card > div,
+.service-card__top > div {
+  min-width: 0;
+}
+
+.pick-card__title,
+.service-card__title {
+  overflow-wrap: anywhere;
+}
+
+/* Unified Button Loading Spinner & Refresh Icon Spin */
+.is-loading {
+  position: relative;
+  pointer-events: none;
+}
+
+.is-loading::before {
+  content: "";
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  opacity: 0.85;
+  flex-shrink: 0;
+  animation: okoshko-spin 0.65s linear infinite;
+}
+
+.is-spinning .icon,
+.icon.is-spinning {
+  animation: okoshko-spin 0.7s linear infinite;
+}
+
+@keyframes okoshko-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
