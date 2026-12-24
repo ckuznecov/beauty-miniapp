@@ -1,12 +1,12 @@
 /**
- * Okoshko TMA - Frontend Configuration (v1.2.2)
+ * Okoshko TMA - Frontend Configuration (v1.2.3)
  */
 window.APP_CONFIG = Object.freeze({
   API_URL: 'https://script.google.com/macros/s/AKfycbyjy5sr5NvOnkw9cfLmynmu82LUBnvX0L9BBLPs53x2EV1zIoeL0ODJKw90HaVfyko/exec',
   BOT_USERNAME: 'beautyokno_ru_bot',
   SUPPORT_USERNAME: 'ckuznecov',
   BRAND_NAME: 'Окошко',
-  APP_VERSION: '1.2.2',
+  APP_VERSION: '1.2.3',
   TIMEZONE: 'Europe/Moscow',
   TIMEZONE_OPTIONS: Object.freeze([
     { value: 'Europe/Kaliningrad', label: 'Калининград (МСК−1, UTC+2)', shortLabel: 'Калининград', utc: 'UTC+2' },

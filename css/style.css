@@ -905,7 +905,7 @@ body {
   box-shadow: var(--card-shadow);
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   cursor: pointer;
   color: var(--text);
@@ -1020,7 +1020,7 @@ body {
 }
 
 .date-pill--disabled {
-  opacity: 0.38;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -2132,4 +2132,241 @@ body.role-client .toast {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ==========================================================================
+   Release v1.2.3 — Client Storefront, Slot Confirmation & My Bookings Polish
+   ========================================================================== */
+
+/* Master info card: address mini-actions, collapsible note & contact link */
+.master-info-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.address-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mini-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mini-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-input);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mini-action-btn:active {
+  transform: scale(0.97);
+  border-color: var(--accent-border);
+}
+
+.mini-action-btn--accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.note-collapsible__text {
+  color: var(--hint);
+  font-size: 13.5px;
+  line-height: 1.48;
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.note-collapsible__text--clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.note-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Service search field (> 6 active services) */
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search-box__icon {
+  position: absolute;
+  left: 12px;
+  color: var(--hint);
+  pointer-events: none;
+  display: inline-flex;
+}
+
+.search-box__input {
+  padding-left: 36px;
+  padding-right: 36px;
+  height: 42px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+}
+
+.search-box__clear {
+  position: absolute;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: var(--surface-input);
+  color: var(--hint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* Step 2: 2-line title clamp, date dot indicator & slot confirmation bar */
+.step2-title-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.date-pill__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  margin-top: 2px;
+  background: var(--accent);
+}
+
+.date-pill--selected .date-pill__dot {
+  background: #FFFFFF;
+}
+
+.date-pill--disabled .date-pill__dot {
+  background: transparent;
+}
+
+.slot-confirm-bar {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.slot-confirm-bar__info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.slot-confirm-bar__label {
+  color: var(--hint);
+}
+
+.slot-confirm-bar__val {
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* Delicate viral signature footer */
+.viral-signature {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 8px 4px;
+  text-decoration: none;
+  font-size: 12.5px;
+  color: var(--hint);
+  transition: opacity 0.15s ease;
+}
+
+.viral-signature:active {
+  opacity: 0.72;
+}
+
+.viral-signature__cta {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* My Bookings groups, separated price & <60 min notice */
+.bookings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bookings-section + .bookings-section {
+  margin-top: 6px;
+}
+
+.bookings-section__title {
+  margin: 2px 2px 0;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--hint);
+}
+
+.booking-card__price {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.booking-card__footer--between {
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cancel-locked-hint {
+  font-size: 12px;
+  color: var(--hint);
+  line-height: 1.35;
+  flex: 1 1 160px;
 }

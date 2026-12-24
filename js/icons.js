@@ -67,6 +67,17 @@
       '<circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
     'message-circle':
       '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+    'search':
+      '<circle cx="11" cy="11" r="7"/>' +
+      '<path d="m20 20-3.5-3.5"/>',
+    'external-link':
+      '<path d="M15 3h6v6"/>' +
+      '<path d="M10 14 21 3"/>' +
+      '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    'calendar-plus':
+      '<path d="M8 2v4M16 2v4M3 10h18"/>' +
+      '<path d="M21 12V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7"/>' +
+      '<path d="M16 19h6M19 16v6"/>',
     'alert':
       '<circle cx="12" cy="12" r="9"/>' +
       '<path d="M12 8v4M12 16h.01"/>'

@@ -1,5 +1,5 @@
 /**
- * Okoshko TMA - Application Bootstrap, Native Telegram Stack, Theme Sync, Haptics, Modal & Router (v1.2.2)
+ * Okoshko TMA - Application Bootstrap, Native Telegram Stack, Theme Sync, Haptics, Modal & Router (v1.2.3)
  */
 (function () {
   var state = {
@@ -452,6 +452,18 @@
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
+  /**
+   * Opens external web URLs (Yandex Maps, Google Calendar, etc.) via Telegram WebApp openLink.
+   */
+  function openExternalUrl(url) {
+    var tg = state.tg || (window.Telegram && window.Telegram.WebApp);
+    if (tg && typeof tg.openLink === 'function') {
+      tg.openLink(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
   async function copyText(text, customToast) {
     var okMsg = customToast || 'Скопировано в буфер обмена';
     try {
@@ -596,6 +608,7 @@
     showToast: showToast,
     copyText: copyText,
     openTelegramUrl: openTelegramUrl,
+    openExternalUrl: openExternalUrl,
     escapeHtml: escapeHtml,
     openModal: openModal,
     closeModal: closeModal,
