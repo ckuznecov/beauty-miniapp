@@ -1,5 +1,5 @@
 /**
- * Okoshko TMA - Client Booking Storefront Module (v1.2.3)
+ * Okoshko TMA - Client Booking Storefront Module (v1.2.4)
  * Flow: Service -> Date & Slot (+ Confirm bar) -> Contact Info -> Confirmation (+ Map/Calendar) + My Bookings.
  */
 (function () {
@@ -35,6 +35,8 @@
     lastBooking: null,
     serviceSearchQuery: '',
     noteExpanded: false,
+    previewMode: false,
+    onExitPreview: null,
     isSubmitting: false
   };
 
@@ -185,8 +187,12 @@
     return out;
   }
 
-  async function init(masterId) {
+  async function init(masterId, options) {
+    var opts = options || {};
     clientState.masterId = String(masterId);
+    clientState.previewMode = Boolean(opts.previewMode);
+    clientState.onExitPreview = typeof opts.onExitPreview === 'function' ? opts.onExitPreview : null;
+
     var res = await window.API.clientBootstrap(clientState.masterId);
     applyBootstrapData(res);
     clientState.activeTab = 'book';
@@ -268,6 +274,15 @@
       });
       return;
     }
+    if (clientState.previewMode && typeof clientState.onExitPreview === 'function') {
+      window.AppUI.setBackHandler(function () {
+        if (clientState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
+        clientState.onExitPreview();
+      });
+      return;
+    }
     window.AppUI.setBackHandler(null);
   }
 
@@ -294,8 +309,25 @@
         '</div>'
       : '';
 
+    var previewBannerHtml = clientState.previewMode
+      ? '<div class="preview-mode-bar">' +
+          '<span class="preview-mode-bar__label">' + ico('eye', 14) + '<span>Предпросмотр витрины</span></span>' +
+          '<button type="button" class="btn btn--secondary btn--sm" id="btn-exit-client-preview">' + ico('arrow-left', 14) + '<span>Вернуться в кабинет</span></button>' +
+        '</div>'
+      : '';
+
     var bodyHtml = clientState.activeTab === 'my' ? renderMyBookingsHtml() : renderBookingWizardHtml();
-    container.innerHTML = navHtml + bodyHtml;
+    container.innerHTML = previewBannerHtml + navHtml + bodyHtml;
+
+    var exitPreviewBtn = document.getElementById('btn-exit-client-preview');
+    if (exitPreviewBtn && typeof clientState.onExitPreview === 'function') {
+      exitPreviewBtn.addEventListener('click', function () {
+        if (clientState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
+        clientState.onExitPreview();
+      });
+    }
 
     if (hasAnyBookings) {
       bindTabEvents();
@@ -1385,6 +1417,7 @@
   }
 
   window.ClientModule = {
-    init: init
+    init: init,
+    syncBackButton: syncClientBackButton
   };
 })();

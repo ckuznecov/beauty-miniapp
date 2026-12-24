@@ -397,8 +397,11 @@
     }
 
     if (daysWithSlots === 0) {
-      lines.push('На ближайшие ' + daysCount + ' дней свободных окон пока нет.');
-      lines.push('Настройте рабочие дни в графике ниже и сохраните изменения.');
+      return {
+        text: '',
+        bodyWithoutLink: '',
+        daysWithSlots: 0
+      };
     }
 
     var bodyWithoutLink = lines.join('\n');

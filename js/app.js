@@ -1,5 +1,5 @@
 /**
- * Okoshko TMA - Application Bootstrap, Native Telegram Stack, Theme Sync, Haptics, Modal & Router (v1.2.3)
+ * Okoshko TMA - Application Bootstrap, Native Telegram Stack, Theme Sync, Haptics, Modal & Router (v1.2.4)
  */
 (function () {
   var state = {
@@ -604,6 +604,93 @@
     }
   }
 
+
+  /**
+   * Opens master's own client storefront inside Mini App with native BackButton return.
+   */
+  async function enterClientPreview(masterId) {
+    if (isSubmitting || !window.ClientModule) {
+      return;
+    }
+    var prevRole = state.role;
+    setBusy(true);
+    try {
+      state.role = 'client';
+      state.targetMasterId = String(masterId);
+      await window.ClientModule.init(state.targetMasterId, {
+        previewMode: true,
+        onExitPreview: exitClientPreview
+      });
+      setBusy(false);
+      showScreen('screen-client');
+      if (typeof window.ClientModule.syncBackButton === 'function') {
+        window.ClientModule.syncBackButton();
+      }
+      window.scrollTo(0, 0);
+    } catch (err) {
+      state.role = prevRole;
+      setBusy(false);
+      showToast('Не удалось открыть витрину: ' + (err && err.message ? err.message : 'ошибка'));
+    }
+  }
+
+  function exitClientPreview() {
+    if (isSubmitting) {
+      return;
+    }
+    state.role = 'master';
+    state.targetMasterId = '';
+    setBackHandler(null);
+    showScreen('screen-master');
+    haptic.impact('light');
+    window.scrollTo(0, 0);
+  }
+
+  /**
+   * Native Telegram showConfirm wrapper with fallback to in-app confirm modal.
+   */
+  function showConfirm(message, title, confirmLabel) {
+    return new Promise(function (resolve) {
+      var tg = state.tg;
+      if (tg && typeof tg.showConfirm === 'function') {
+        try {
+          tg.showConfirm(String(message || 'Вы уверены?'), function (ok) {
+            resolve(Boolean(ok));
+          });
+          return;
+        } catch (err) {
+          // Fallback to custom modal
+        }
+      }
+
+      var bodyHtml =
+        '<p class="card__text" style="margin-bottom:14px;">' + escapeHtml(message || 'Вы уверены?') + '</p>' +
+        '<div class="btn-row">' +
+          '<button type="button" class="btn btn--secondary" id="btn-app-confirm-no">Отмена</button>' +
+          '<button type="button" class="btn btn--danger" id="btn-app-confirm-yes">' + escapeHtml(confirmLabel || 'Удалить') + '</button>' +
+        '</div>';
+
+      openModal(title || 'Подтверждение', bodyHtml);
+      var settled = false;
+      function done(val) {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        closeModal(true);
+        resolve(val);
+      }
+      var noBtn = document.getElementById('btn-app-confirm-no');
+      var yesBtn = document.getElementById('btn-app-confirm-yes');
+      if (noBtn) {
+        noBtn.addEventListener('click', function () { done(false); });
+      }
+      if (yesBtn) {
+        yesBtn.addEventListener('click', function () { done(true); });
+      }
+    });
+  }
+
   window.AppUI = {
     showToast: showToast,
     copyText: copyText,
@@ -616,6 +703,9 @@
     isBusy: isBusy,
     syncBackButton: syncBackButton,
     setBackHandler: setBackHandler,
+    enterClientPreview: enterClientPreview,
+    exitClientPreview: exitClientPreview,
+    showConfirm: showConfirm,
     haptic: haptic,
     getState: function () {
       return state;

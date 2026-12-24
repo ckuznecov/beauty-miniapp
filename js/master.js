@@ -21,11 +21,13 @@
     planUsage: null,
     freePlanLimit: 15,
     activeTab: 'bookings',
-    bookingFilter: 'upcoming', // 'today' | 'upcoming' | 'history'
+    bookingFilter: 'today', // 'today' | 'upcoming' | 'history'
     weeklyDraft: [],
     freeWinServiceId: '',
     freeWinStepMin: 60,
-    freeWinExpanded: false
+    freeWinExpanded: false,
+    lastFreeWin: null,
+    serviceSearchQuery: ''
   };
 
   function esc(val) {
@@ -122,6 +124,12 @@
 
     var activeServices = masterState.services.filter(function (s) { return s.is_active; });
     masterState.freeWinServiceId = activeServices.length > 0 ? activeServices[0].id : '';
+    masterState.serviceSearchQuery = '';
+
+    var initialBuckets = splitBookingsByFilter();
+    masterState.bookingFilter = (initialBuckets.today.length === 0 && initialBuckets.upcoming.length > 0)
+      ? 'upcoming'
+      : 'today';
 
     var profileIncomplete = !masterState.master.specialty || !masterState.master.address;
     if (profileIncomplete) {
@@ -248,6 +256,8 @@
             '<button type="button" class="btn btn--secondary" id="btn-empty-windows">Свободные окна</button>' +
           '</div>' +
         '</div>';
+    } else if (masterState.bookingFilter === 'upcoming' || masterState.bookingFilter === 'history') {
+      listHtml = renderGroupedBookingsList(currentList);
     } else {
       listHtml = '<div class="service-list">' + currentList.map(renderMasterBookingCard).join('') + '</div>';
     }
@@ -278,15 +288,60 @@
             '<button type="button" class="btn btn--primary btn--sm" id="btn-add-manual">' + ico('plus', 15) + '<span>Запись</span></button>' +
           '</div>' +
         '</div>' +
-        '<div class="stat-pills stat-pills--row">' +
-          '<span class="stat-pill">Сегодня <b>' + buckets.today.length + '</b></span>' +
-          '<span class="stat-pill">Предстоящих <b>' + buckets.upcoming.length + '</b></span>' +
-        '</div>' +
       '</div>' +
       filterHtml +
       listHtml;
 
     bindBookingsEvents();
+  }
+
+  function formatBookingDateGroupHeading(dateStr) {
+    var utils = window.BookingUtils;
+    var liveToday = getLiveNow().date;
+    var shortDate = utils.formatShortDate(dateStr);
+    if (dateStr === liveToday) {
+      var partsToday = shortDate.split(', ');
+      return 'Сегодня, ' + (partsToday.length > 1 ? partsToday[1] : shortDate);
+    }
+    var tomorrowStr = utils.addDays(liveToday, 1);
+    if (dateStr === tomorrowStr) {
+      var partsTom = shortDate.split(', ');
+      return 'Завтра, ' + (partsTom.length > 1 ? partsTom[1] : shortDate);
+    }
+    return shortDate;
+  }
+
+  function renderGroupedBookingsList(items) {
+    var chunks = [];
+    var currentDate = '';
+    var bucketHtml = [];
+
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (item.date !== currentDate) {
+        if (bucketHtml.length > 0) {
+          chunks.push(
+            '<div class="date-group">' +
+              '<div class="date-group__heading">' + esc(formatBookingDateGroupHeading(currentDate)) + '</div>' +
+              '<div class="service-list">' + bucketHtml.join('') + '</div>' +
+            '</div>'
+          );
+          bucketHtml = [];
+        }
+        currentDate = item.date;
+      }
+      bucketHtml.push(renderMasterBookingCard(item));
+    }
+
+    if (bucketHtml.length > 0) {
+      chunks.push(
+        '<div class="date-group">' +
+          '<div class="date-group__heading">' + esc(formatBookingDateGroupHeading(currentDate)) + '</div>' +
+          '<div class="service-list">' + bucketHtml.join('') + '</div>' +
+        '</div>'
+      );
+    }
+    return chunks.join('');
   }
 
   function renderMasterBookingCard(b) {
@@ -589,9 +644,12 @@
     if (!beginMasterAction()) {
       return;
     }
+    var prevHtml = '';
     if (btnEl) {
+      prevHtml = btnEl.innerHTML;
       btnEl.disabled = true;
       btnEl.classList.add('is-loading');
+      btnEl.textContent = 'Сохраняем…';
     }
     try {
       var res = await window.API.masterUpdateBookingStatus(bookingId, nextStatus);
@@ -612,6 +670,9 @@
       if (btnEl && btnEl.isConnected) {
         btnEl.disabled = false;
         btnEl.classList.remove('is-loading');
+        if (prevHtml) {
+          btnEl.innerHTML = prevHtml;
+        }
       }
       window.AppUI.showToast('Ошибка: ' + err.message);
     }
@@ -634,7 +695,6 @@
     window.AppUI.openModal('Отмена записи', bodyHtml);
     document.getElementById('btn-keep-m-bkg').addEventListener('click', window.AppUI.closeModal);
     document.getElementById('btn-confirm-m-cancel').addEventListener('click', function (e) {
-      e.currentTarget.textContent = 'Отмена…';
       applyMasterBookingStatus(booking.id, 'cancelled', e.currentTarget);
     });
   }
@@ -696,17 +756,38 @@
     });
   }
 
+  function renderBusySlotsHintHtml(dateStr) {
+    if (!dateStr) {
+      return '';
+    }
+    var busy = (masterState.bookings || []).filter(function (b) {
+      return b.date === dateStr && String(b.status || '').toLowerCase() !== 'cancelled';
+    }).sort(function (a, b) {
+      return String(a.start_time || '').localeCompare(String(b.start_time || ''));
+    });
+
+    if (busy.length === 0) {
+      return '<span class="busy-slots-hint busy-slots-hint--free">На этот день записей пока нет</span>';
+    }
+    var slotsText = busy.map(function (b) {
+      return esc(b.start_time + '–' + b.end_time);
+    }).join(', ');
+    return '<span class="busy-slots-hint">Занято: ' + slotsText + '</span>';
+  }
+
   function openManualBookingModal() {
     var services = masterState.services || [];
     var firstSrv = services.length > 0 ? services[0] : null;
     var defaultTitle = firstSrv ? firstSrv.title : '';
     var defaultPrice = firstSrv ? firstSrv.price : 1500;
     var defaultDur = firstSrv ? firstSrv.duration_min : 60;
+    var isCustomInitial = !firstSrv;
+    var initDate = getLiveNow().date;
 
     var srvOptions = services.map(function (s) {
       return '<option value="' + esc(s.id) + '">' + esc(s.title) + ' (' + esc(s.duration_min) + ' мин · ' + esc(s.price) + ' ₽)</option>';
     }).join('');
-    srvOptions += '<option value="custom">Своя услуга…</option>';
+    srvOptions += '<option value="custom"' + (isCustomInitial ? ' selected' : '') + '>Своя услуга…</option>';
 
     var formHtml =
       '<form id="manual-booking-form">' +
@@ -714,37 +795,38 @@
           '<label class="form-label" for="mb-service">Услуга</label>' +
           '<select class="select" id="mb-service">' + srvOptions + '</select>' +
         '</div>' +
-        '<div class="form-group">' +
+        '<div class="form-group" id="mb-title-group"' + (isCustomInitial ? '' : ' hidden') + '>' +
           '<label class="form-label" for="mb-title">Название услуги *</label>' +
-          '<input class="input" id="mb-title" type="text" maxlength="100" required value="' + esc(defaultTitle) + '" placeholder="Например: Коррекция бровей">' +
+          '<input class="input" id="mb-title" type="text" maxlength="100"' + (isCustomInitial ? ' required' : '') + ' value="' + esc(defaultTitle) + '" placeholder="Например: Коррекция бровей">' +
         '</div>' +
         '<div class="form-row-2">' +
           '<div class="form-group">' +
             '<label class="form-label" for="mb-price">Цена (₽)</label>' +
-            '<input class="input" id="mb-price" type="number" min="0" max="1000000" step="50" value="' + esc(defaultPrice) + '">' +
+            '<input class="input" id="mb-price" type="number" inputmode="numeric" min="0" max="1000000" step="1" value="' + esc(defaultPrice) + '">' +
           '</div>' +
           '<div class="form-group">' +
             '<label class="form-label" for="mb-duration">Длительность (мин) *</label>' +
-            '<input class="input" id="mb-duration" type="number" min="10" max="600" step="5" required value="' + esc(defaultDur) + '">' +
+            '<input class="input" id="mb-duration" type="number" inputmode="numeric" min="10" max="600" step="1" required value="' + esc(defaultDur) + '">' +
           '</div>' +
         '</div>' +
         '<div class="form-row-2">' +
           '<div class="form-group">' +
             '<label class="form-label" for="mb-date">Дата *</label>' +
-            '<input class="input" id="mb-date" type="date" required value="' + esc(getLiveNow().date) + '">' +
+            '<input class="input" id="mb-date" type="date" required value="' + esc(initDate) + '">' +
           '</div>' +
           '<div class="form-group">' +
             '<label class="form-label" for="mb-time">Время *</label>' +
             '<input class="input" id="mb-time" type="time" required value="12:00">' +
           '</div>' +
         '</div>' +
+        '<div id="mb-busy-slots">' + renderBusySlotsHintHtml(initDate) + '</div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="mb-name">Имя клиента *</label>' +
           '<input class="input" id="mb-name" type="text" maxlength="80" required placeholder="Например: Марина">' +
         '</div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="mb-phone">Телефон (необязательно)</label>' +
-          '<input class="input" id="mb-phone" type="tel" maxlength="32" placeholder="+7 (999) 000-00-00">' +
+          '<input class="input" id="mb-phone" type="tel" inputmode="tel" maxlength="32" placeholder="+7 (999) 000-00-00">' +
         '</div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="mb-note">Заметка о клиенте (необязательно)</label>' +
@@ -758,17 +840,34 @@
 
     window.AppUI.openModal('Новая запись вручную', formHtml);
 
-    document.getElementById('btn-cancel-mb').addEventListener('click', window.AppUI.closeModal);
+    document.getElementById('btn-cancel-mb').addEventListener('click', function () {
+      window.AppUI.closeModal(false);
+    });
+
+    var mbDateInput = document.getElementById('mb-date');
+    var mbBusyBox = document.getElementById('mb-busy-slots');
+    if (mbDateInput && mbBusyBox) {
+      mbDateInput.addEventListener('change', function () {
+        mbBusyBox.innerHTML = renderBusySlotsHintHtml(mbDateInput.value);
+      });
+    }
 
     document.getElementById('mb-service').addEventListener('change', function (e) {
       var val = e.currentTarget.value;
+      var titleGroup = document.getElementById('mb-title-group');
+      var titleInput = document.getElementById('mb-title');
       var found = services.find(function (s) { return s.id === val; });
       if (found) {
-        document.getElementById('mb-title').value = found.title;
+        titleGroup.hidden = true;
+        titleInput.required = false;
+        titleInput.value = found.title;
         document.getElementById('mb-price').value = found.price;
         document.getElementById('mb-duration').value = found.duration_min;
       } else {
-        document.getElementById('mb-title').value = '';
+        titleGroup.hidden = false;
+        titleInput.required = true;
+        titleInput.value = '';
+        titleInput.focus();
       }
     });
 
@@ -839,28 +938,54 @@
     return active[0];
   }
 
-  function renderScheduleTab() {
+  function isWeeklyScheduleDirty() {
+    if (!hasSavedWeeklySchedule()) {
+      return true;
+    }
+    var savedDraft = window.BookingUtils.buildWeeklyScheduleDraft(masterState.schedules);
+    for (var i = 0; i < masterState.weeklyDraft.length; i++) {
+      var cur = masterState.weeklyDraft[i];
+      var sav = savedDraft[i];
+      if (!sav) {
+        return true;
+      }
+      if (Boolean(cur.is_day_off) !== Boolean(sav.is_day_off)) {
+        return true;
+      }
+      if (!cur.is_day_off && (cur.start_time !== sav.start_time || cur.end_time !== sav.end_time)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function computeDraftFreeWindows() {
     var utils = window.BookingUtils;
-    var activeServices = masterState.services.filter(function (s) { return s.is_active; });
     var selectedService = getSelectedFreeWinService();
-    var scheduleSaved = hasSavedWeeklySchedule();
+    var dateExceptions = masterState.schedules.filter(function (s) { return Boolean(s.specific_date); });
+    var effectiveSchedules = masterState.weeklyDraft.concat(dateExceptions);
+    var liveNow = getLiveNow();
 
-    var effectiveSchedules = scheduleSaved
-      ? masterState.schedules
-      : masterState.weeklyDraft.concat(
-          masterState.schedules.filter(function (s) { return Boolean(s.specific_date); })
-        );
-
-    var freeWin = utils.buildFreeWindowsText({
+    return utils.buildFreeWindowsText({
       master: masterState.master,
       service: selectedService,
       schedules: effectiveSchedules,
       bookings: masterState.bookedSlots,
       daysCount: 7,
       stepMin: masterState.freeWinStepMin,
-      serverToday: getLiveNow().date,
-      serverTime: getLiveNow().time
+      serverToday: liveNow.date,
+      serverTime: liveNow.time
     });
+  }
+
+  function renderFreeWindowsPreviewInner(freeWin) {
+    if (!freeWin || freeWin.daysWithSlots === 0) {
+      return (
+        '<div class="preview-empty">' +
+          'На ближайшие 7 дней свободных окон нет. Включите рабочие дни в графике ниже и сохраните изменения.' +
+        '</div>'
+      );
+    }
 
     var lineCount = freeWin.text.split('\n').length;
     var isLongPreview = lineCount > 7;
@@ -874,6 +999,91 @@
           ico('chevron-down', 15) +
         '</button>'
       : '';
+
+    return (
+      '<div class="' + previewClass + '">' +
+        '<div class="preview-box" id="fw-preview">' + esc(freeWin.text) + '</div>' +
+        togglePreviewHtml +
+      '</div>'
+    );
+  }
+
+  function renderWeekRowInnerHtml(d) {
+    var utils = window.BookingUtils;
+    var dayName = utils.WEEKDAYS_SHORT[d.day_of_week];
+    var isWorking = !d.is_day_off;
+    var rightPart = isWorking
+      ? '<input type="time" class="input input--time" data-day-start="' + d.day_of_week + '" value="' + esc(d.start_time) + '">' +
+        '<span class="week-row__dash">–</span>' +
+        '<input type="time" class="input input--time" data-day-end="' + d.day_of_week + '" value="' + esc(d.end_time) + '">'
+      : '<span class="week-row__off-label">Выходной</span>';
+
+    return (
+      '<div class="week-row__day">' +
+        '<label class="switch">' +
+          '<input type="checkbox" data-day-work="' + d.day_of_week + '"' + (isWorking ? ' checked' : '') + '>' +
+          '<span class="switch__track"></span>' +
+        '</label>' +
+        '<span class="week-row__label">' + esc(dayName) + '</span>' +
+      '</div>' +
+      '<div class="week-row__times">' + rightPart + '</div>'
+    );
+  }
+
+  function updateFreeWindowsBlockInPlace() {
+    var freeWin = computeDraftFreeWindows();
+    masterState.lastFreeWin = freeWin;
+
+    var badgeEl = document.getElementById('fw-days-badge');
+    if (badgeEl) {
+      badgeEl.textContent = 'Дней: ' + freeWin.daysWithSlots;
+    }
+
+    var previewContainer = document.getElementById('fw-preview-container');
+    if (previewContainer) {
+      previewContainer.innerHTML = renderFreeWindowsPreviewInner(freeWin);
+      var togglePreview = document.getElementById('btn-toggle-preview');
+      if (togglePreview) {
+        togglePreview.addEventListener('click', function () {
+          window.AppUI.haptic.impact('light');
+          masterState.freeWinExpanded = !masterState.freeWinExpanded;
+          updateFreeWindowsBlockInPlace();
+        });
+      }
+    }
+
+    var hasSlots = freeWin.daysWithSlots > 0;
+    var copyBtn = document.getElementById('btn-copy-windows');
+    var shareBtn = document.getElementById('btn-share-windows');
+    if (copyBtn) {
+      copyBtn.disabled = !hasSlots;
+    }
+    if (shareBtn) {
+      shareBtn.disabled = !hasSlots;
+    }
+  }
+
+  function updateWeeklyDirtyMarkerInPlace() {
+    var dirty = isWeeklyScheduleDirty();
+    var markerEl = document.getElementById('weekly-dirty-marker');
+    var saveBtn = document.getElementById('btn-save-weekly');
+    if (markerEl) {
+      markerEl.hidden = !dirty;
+    }
+    if (saveBtn) {
+      saveBtn.classList.toggle('btn--dirty', dirty);
+    }
+  }
+
+  function renderScheduleTab() {
+    var utils = window.BookingUtils;
+    var activeServices = masterState.services.filter(function (s) { return s.is_active; });
+    var selectedService = getSelectedFreeWinService();
+    var scheduleSaved = hasSavedWeeklySchedule();
+    var freeWin = computeDraftFreeWindows();
+    masterState.lastFreeWin = freeWin;
+    var hasSlots = freeWin.daysWithSlots > 0;
+    var dirty = isWeeklyScheduleDirty();
 
     var serviceSelectHtml = activeServices.length > 0
       ? '<div class="form-group">' +
@@ -894,27 +1104,8 @@
     }).join('');
 
     var weekRowsHtml = masterState.weeklyDraft.map(function (d) {
-      var dayName = utils.WEEKDAYS_SHORT[d.day_of_week];
-      var isWorking = !d.is_day_off;
-      var rowClass = isWorking ? '' : ' week-row--off';
-      var rightPart = isWorking
-        ? '<input type="time" class="input input--time" data-day-start="' + d.day_of_week + '" value="' + esc(d.start_time) + '">' +
-          '<span>–</span>' +
-          '<input type="time" class="input input--time" data-day-end="' + d.day_of_week + '" value="' + esc(d.end_time) + '">'
-        : '<span class="week-row__off-label">Выходной</span>';
-
-      return (
-        '<div class="week-row' + rowClass + '" data-day-row="' + d.day_of_week + '">' +
-          '<div class="week-row__day">' +
-            '<label class="switch">' +
-              '<input type="checkbox" data-day-work="' + d.day_of_week + '"' + (isWorking ? ' checked' : '') + '>' +
-              '<span class="switch__track"></span>' +
-            '</label>' +
-            '<span class="week-row__label">' + esc(dayName) + '</span>' +
-          '</div>' +
-          '<div class="week-row__times">' + rightPart + '</div>' +
-        '</div>'
-      );
+      var rowClass = d.is_day_off ? ' week-row--off' : '';
+      return '<div class="week-row' + rowClass + '" data-day-row="' + d.day_of_week + '">' + renderWeekRowInnerHtml(d) + '</div>';
     }).join('');
 
     var exceptions = masterState.schedules
@@ -930,15 +1121,16 @@
           var badge = ex.is_day_off
             ? '<span class="badge badge--danger">Выходной</span>'
             : '<span class="badge badge--accent">' + esc(ex.start_time + '–' + ex.end_time) + '</span>';
+          var humanDate = utils.formatShortDate(ex.specific_date);
           return (
             '<div class="exc-item">' +
               '<div>' +
-                '<div class="exc-item__date">' + esc(utils.formatShortDate(ex.specific_date)) + ' · ' + esc(ex.specific_date) + '</div>' +
+                '<div class="exc-item__date">' + esc(humanDate) + '</div>' +
                 '<div class="exc-item__detail">' + esc(detail) + '</div>' +
               '</div>' +
               '<div style="display:flex;align-items:center;gap:6px;">' +
                 badge +
-                '<button type="button" class="icon-btn" data-del-exc="' + esc(ex.id) + '" aria-label="Удалить">' + ico('x', 15) + '</button>' +
+                '<button type="button" class="icon-btn" data-del-exc="' + esc(ex.id) + '" data-del-exc-date="' + esc(humanDate) + '" aria-label="Удалить">' + ico('x', 15) + '</button>' +
               '</div>' +
             '</div>'
           );
@@ -953,17 +1145,14 @@
       '<div class="card">' +
         '<div class="card__header">' +
           '<h2 class="card__title">Свободные окна (7 дней)</h2>' +
-          '<span class="badge badge--accent">Дней: ' + freeWin.daysWithSlots + '</span>' +
+          '<span class="badge badge--accent" id="fw-days-badge">Дней: ' + esc(freeWin.daysWithSlots) + '</span>' +
         '</div>' +
         serviceSelectHtml +
         '<div class="chip-row" id="fw-step-chips">' + stepChipsHtml + '</div>' +
-        '<div class="' + previewClass + '">' +
-          '<div class="preview-box" id="fw-preview">' + esc(freeWin.text) + '</div>' +
-          togglePreviewHtml +
-        '</div>' +
+        '<div id="fw-preview-container">' + renderFreeWindowsPreviewInner(freeWin) + '</div>' +
         '<div class="btn-row">' +
-          '<button type="button" class="btn btn--primary" id="btn-copy-windows">' + ico('copy', 16) + '<span>Скопировать</span></button>' +
-          '<button type="button" class="btn btn--secondary" id="btn-share-windows">' + ico('share', 16) + '<span>Поделиться</span></button>' +
+          '<button type="button" class="btn btn--primary" id="btn-copy-windows"' + (hasSlots ? '' : ' disabled') + '>' + ico('copy', 16) + '<span>Скопировать</span></button>' +
+          '<button type="button" class="btn btn--secondary" id="btn-share-windows"' + (hasSlots ? '' : ' disabled') + '>' + ico('share', 16) + '<span>Поделиться</span></button>' +
         '</div>' +
       '</div>' +
 
@@ -974,7 +1163,10 @@
         '</div>' +
         unsavedHint +
         '<div class="week-list" id="weekly-list">' + weekRowsHtml + '</div>' +
-        '<button type="button" class="btn btn--primary" id="btn-save-weekly">Сохранить график</button>' +
+        '<div class="dirty-banner" id="weekly-dirty-marker"' + (dirty ? '' : ' hidden') + '>' +
+          ico('alert', 14) + '<span>Есть несохранённые изменения</span>' +
+        '</div>' +
+        '<button type="button" class="btn btn--primary' + (dirty ? ' btn--dirty' : '') + '" id="btn-save-weekly">Сохранить график</button>' +
       '</div>' +
 
       '<div class="card">' +
@@ -985,16 +1177,15 @@
         excListHtml +
       '</div>';
 
-    bindScheduleEvents(freeWin);
+    bindScheduleEvents();
   }
 
-  function bindScheduleEvents(freeWin) {
-    var freeWindowsText = freeWin.text;
+  function bindScheduleEvents() {
     var fwSelect = document.getElementById('fw-service');
     if (fwSelect) {
       fwSelect.addEventListener('change', function (e) {
         masterState.freeWinServiceId = e.currentTarget.value;
-        renderScheduleTab();
+        updateFreeWindowsBlockInPlace();
       });
     }
 
@@ -1003,7 +1194,7 @@
       togglePreview.addEventListener('click', function () {
         window.AppUI.haptic.impact('light');
         masterState.freeWinExpanded = !masterState.freeWinExpanded;
-        renderScheduleTab();
+        updateFreeWindowsBlockInPlace();
       });
     }
 
@@ -1014,18 +1205,30 @@
       }
       window.AppUI.haptic.impact('light');
       masterState.freeWinStepMin = parseInt(chip.getAttribute('data-fw-step'), 10);
-      renderScheduleTab();
+      var allChips = document.querySelectorAll('#fw-step-chips .chip');
+      for (var c = 0; c < allChips.length; c++) {
+        allChips[c].classList.toggle('chip--active', allChips[c] === chip);
+      }
+      updateFreeWindowsBlockInPlace();
     });
 
     document.getElementById('btn-copy-windows').addEventListener('click', function () {
-      window.AppUI.copyText(freeWindowsText);
+      var fw = masterState.lastFreeWin;
+      if (!fw || fw.daysWithSlots === 0 || !fw.text) {
+        return;
+      }
+      window.AppUI.copyText(fw.text);
     });
 
     document.getElementById('btn-share-windows').addEventListener('click', function () {
+      var fw = masterState.lastFreeWin;
+      if (!fw || fw.daysWithSlots === 0 || !fw.bodyWithoutLink) {
+        return;
+      }
       window.AppUI.haptic.impact('light');
       var shareUrl = 'https://t.me/share/url?url=' +
         encodeURIComponent(window.buildMasterBookingLink(masterState.master.tg_id)) +
-        '&text=' + encodeURIComponent('\n' + freeWin.bodyWithoutLink);
+        '&text=' + encodeURIComponent('\n' + fw.bodyWithoutLink);
       window.AppUI.openTelegramUrl(shareUrl);
     });
 
@@ -1042,7 +1245,14 @@
             dObj.start_time = '10:00';
             dObj.end_time = '19:00';
           }
-          renderScheduleTab();
+          // Targeted in-place row update without full tab re-render (zero scroll jump)
+          var rowEl = weekList.querySelector('[data-day-row="' + dObj.day_of_week + '"]');
+          if (rowEl) {
+            rowEl.classList.toggle('week-row--off', dObj.is_day_off);
+            rowEl.innerHTML = renderWeekRowInnerHtml(dObj);
+          }
+          updateFreeWindowsBlockInPlace();
+          updateWeeklyDirtyMarkerInPlace();
         }
         return;
       }
@@ -1052,6 +1262,8 @@
         var sObj = masterState.weeklyDraft.find(function (d) { return d.day_of_week === Number(startDay); });
         if (sObj) {
           sObj.start_time = target.value;
+          updateFreeWindowsBlockInPlace();
+          updateWeeklyDirtyMarkerInPlace();
         }
         return;
       }
@@ -1061,6 +1273,8 @@
         var eObj = masterState.weeklyDraft.find(function (d) { return d.day_of_week === Number(endDay); });
         if (eObj) {
           eObj.end_time = target.value;
+          updateFreeWindowsBlockInPlace();
+          updateWeeklyDirtyMarkerInPlace();
         }
       }
     });
@@ -1075,7 +1289,17 @@
           end_time: '19:00'
         };
       });
-      renderScheduleTab();
+      var weekRows = weekList.querySelectorAll('[data-day-row]');
+      for (var w = 0; w < weekRows.length; w++) {
+        var dow = Number(weekRows[w].getAttribute('data-day-row'));
+        var dObj = masterState.weeklyDraft.find(function (item) { return item.day_of_week === dow; });
+        if (dObj) {
+          weekRows[w].classList.toggle('week-row--off', dObj.is_day_off);
+          weekRows[w].innerHTML = renderWeekRowInnerHtml(dObj);
+        }
+      }
+      updateFreeWindowsBlockInPlace();
+      updateWeeklyDirtyMarkerInPlace();
       window.AppUI.showToast('Применён шаблон Пн–Пт 10:00–19:00. Нажмите «Сохранить»');
     });
 
@@ -1126,12 +1350,29 @@
     var delBtns = document.querySelectorAll('[data-del-exc]');
     for (var k = 0; k < delBtns.length; k++) {
       delBtns[k].addEventListener('click', async function (e) {
-        if (!beginMasterAction()) {
+        if (masterState.isSubmitting || window.AppUI.isBusy()) {
           return;
         }
         var btn = e.currentTarget;
         var excId = btn.getAttribute('data-del-exc');
+        var excDateLabel = btn.getAttribute('data-del-exc-date') || 'эту дату';
+
+        var confirmed = await window.AppUI.showConfirm(
+          'Удалить исключение на ' + excDateLabel + '?',
+          'Удаление исключения',
+          'Удалить'
+        );
+        if (!confirmed) {
+          return;
+        }
+        if (!beginMasterAction()) {
+          return;
+        }
+
+        var prevHtml = btn.innerHTML;
         btn.disabled = true;
+        btn.classList.add('is-loading');
+        btn.innerHTML = '';
         try {
           var res = await window.API.masterDeleteDateException(excId);
           masterState.schedules = res.schedules || [];
@@ -1145,13 +1386,14 @@
           endMasterAction();
           if (btn && btn.isConnected) {
             btn.disabled = false;
+            btn.classList.remove('is-loading');
+            btn.innerHTML = prevHtml;
           }
           window.AppUI.showToast('Ошибка: ' + err.message);
         }
       });
     }
   }
-
 
   function openScheduleConflictsModal(conflicts) {
     if (!Array.isArray(conflicts) || conflicts.length === 0) {
@@ -1279,12 +1521,44 @@
 
   /* ========================== PROFILE TAB ========================== */
 
+  function parseSpecialtyTags(rawStr) {
+    return String(rawStr || '')
+      .split(',')
+      .map(function (s) { return s.trim(); })
+      .filter(Boolean);
+  }
+
+  function hasSpecialtyTag(rawStr, tag) {
+    var lowerTarget = String(tag || '').trim().toLowerCase();
+    return parseSpecialtyTags(rawStr).some(function (t) {
+      return t.toLowerCase() === lowerTarget;
+    });
+  }
+
+  function toggleSpecialtyTag(rawStr, tag) {
+    var tags = parseSpecialtyTags(rawStr);
+    var lowerTarget = String(tag || '').trim().toLowerCase();
+    var idx = -1;
+    for (var i = 0; i < tags.length; i++) {
+      if (tags[i].toLowerCase() === lowerTarget) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx !== -1) {
+      tags.splice(idx, 1);
+    } else {
+      tags.push(tag);
+    }
+    return tags.join(', ').slice(0, 80);
+  }
+
   function renderProfileTab() {
     var m = masterState.master;
     var personalLink = window.buildMasterBookingLink(m.tg_id);
 
     var chipsHtml = SPECIALTY_PRESETS.map(function (item) {
-      var active = m.specialty === item ? ' chip--active' : '';
+      var active = hasSpecialtyTag(m.specialty, item) ? ' chip--active' : '';
       return '<button type="button" class="chip' + active + '" data-specialty="' + esc(item) + '">' + esc(item) + '</button>';
     }).join('');
 
@@ -1306,16 +1580,15 @@
       '<div class="card">' +
         '<div class="card__header">' +
           '<h2 class="card__title">Ссылка для клиентов</h2>' +
-          '<span class="badge badge--success">Активна</span>' +
+          '<button type="button" class="btn btn--soft-accent btn--sm" id="btn-preview-client">' + ico('eye', 14) + '<span>Посмотреть как клиент</span></button>' +
         '</div>' +
         '<p class="card__text">Разместите эту ссылку в шапке профиля, сторис или отправляйте клиентам в мессенджерах.</p>' +
         '<button type="button" class="link-row" id="btn-link-row-copy" title="Скопировать ссылку">' +
           '<span class="link-row__url">' + esc(personalLink) + '</span>' +
           '<span class="link-row__icon">' + ico('copy', 16) + '</span>' +
         '</button>' +
-        '<div class="btn-row">' +
-          '<button type="button" class="btn btn--primary" id="btn-copy-master-link">' + ico('copy', 16) + '<span>Скопировать</span></button>' +
-          '<button type="button" class="btn btn--secondary" id="btn-share-master-link">' + ico('share', 16) + '<span>Поделиться</span></button>' +
+        '<div class="btn-stack">' +
+          '<button type="button" class="btn btn--primary" id="btn-share-master-link">' + ico('share', 16) + '<span>Поделиться ссылкой</span></button>' +
         '</div>' +
       '</div>' +
 
@@ -1341,15 +1614,19 @@
         '<div class="form-group">' +
           '<label class="form-label" for="prof-buffer">Перерыв между клиентами</label>' +
           '<select class="select" id="prof-buffer">' + bufferOptionsHtml + '</select>' +
-          '<span class="form-hint">Автоматически добавляется к длительности услуги при расчёте свободных окон.</span>' +
+          '<span class="form-hint">Время на уборку и стерилизацию между клиентами</span>' +
         '</div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="prof-timezone">Часовой пояс</label>' +
           '<select class="select" id="prof-timezone">' + timezoneOptionsHtml + '</select>' +
           '<span class="form-hint">В этом времени показываются слоты клиентам и приходят автонапоминания за 24ч и 2ч.</span>' +
         '</div>' +
+        '<div class="dirty-banner" id="profile-dirty-marker" hidden>' +
+          ico('alert', 14) + '<span>Есть несохранённые изменения</span>' +
+        '</div>' +
         '<button type="submit" class="btn btn--primary" id="btn-save-profile">Сохранить профиль</button>' +
       '</form>' +
+
       renderPlanUsageCard(m);
 
     bindProfileEvents(personalLink);
@@ -1365,11 +1642,6 @@
       plan_until: m.plan_until || ''
     };
 
-    var proBtnHtml =
-      '<div class="btn-stack">' +
-        '<button type="button" class="btn btn--primary" id="btn-connect-pro">' + ico('sparkles', 16) + '<span>Подключить Pro</span></button>' +
-      '</div>';
-
     if (pu.is_pro) {
       var untilLine = pu.plan_until ? ('Действует до ' + esc(pu.plan_until) + '.') : 'Активен без ограничений по сроку.';
       return (
@@ -1382,7 +1654,9 @@
           '<div class="info-list">' +
             '<div class="info-row"><span class="info-row__label">Онлайн-записей в этом месяце</span><span class="info-row__value">' + esc(pu.used_this_month) + ' (безлимит)</span></div>' +
           '</div>' +
-          proBtnHtml +
+          '<div class="btn-stack">' +
+            '<button type="button" class="btn btn--secondary" id="btn-connect-pro">' + ico('message-circle', 16) + '<span>Продлить / Поддержка</span></button>' +
+          '</div>' +
         '</div>'
       );
     }
@@ -1408,10 +1682,12 @@
         '<div class="progress-bar"><div class="' + fillClass + '" style="width:' + pct + '%;"></div></div>' +
         '<p class="form-hint">' +
           (pu.limit_reached
-            ? 'Лимит на этот месяц исчерпан. Отменённые и ручные записи не расходуют лимит.'
-            : ('Осталось ' + esc(pu.remaining) + ' онлайн-записей в этом месяце. Отменённые и ручные записи не расходуют лимит. На экране подтверждения клиента показывается подпись сервиса.')) +
+            ? 'Лимит исчерпан. Новые онлайн-записи откроются 1-го числа или сразу после перехода на PRO.'
+            : ('Осталось ' + esc(pu.remaining) + ' онлайн-записей в этом месяце. Ручные записи без ограничений.')) +
         '</p>' +
-        proBtnHtml +
+        '<div class="btn-stack">' +
+          '<button type="button" class="btn btn--primary" id="btn-connect-pro">' + ico('sparkles', 16) + '<span>Подключить Pro</span></button>' +
+        '</div>' +
       '</div>'
     );
   }
@@ -1425,16 +1701,25 @@
       });
     }
 
+    var previewBtn = document.getElementById('btn-preview-client');
+    if (previewBtn) {
+      previewBtn.addEventListener('click', function () {
+        if (masterState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
+        window.AppUI.haptic.impact('light');
+        if (window.AppUI && typeof window.AppUI.enterClientPreview === 'function') {
+          window.AppUI.enterClientPreview(masterState.master.tg_id);
+        }
+      });
+    }
+
     var linkRowBtn = document.getElementById('btn-link-row-copy');
     if (linkRowBtn) {
       linkRowBtn.addEventListener('click', function () {
         window.AppUI.copyText(personalLink);
       });
     }
-
-    document.getElementById('btn-copy-master-link').addEventListener('click', function () {
-      window.AppUI.copyText(personalLink);
-    });
 
     document.getElementById('btn-share-master-link').addEventListener('click', function () {
       window.AppUI.haptic.impact('light');
@@ -1443,28 +1728,67 @@
       window.AppUI.openTelegramUrl(shareUrl);
     });
 
+    var formEl = document.getElementById('profile-form');
+    var specInput = document.getElementById('prof-specialty');
+    var saveBtn = document.getElementById('btn-save-profile');
+    var dirtyMarker = document.getElementById('profile-dirty-marker');
+
+    function syncSpecialtyChips() {
+      var val = specInput ? specInput.value : '';
+      var all = document.querySelectorAll('#specialty-chips .chip');
+      for (var i = 0; i < all.length; i++) {
+        var tag = all[i].getAttribute('data-specialty');
+        all[i].classList.toggle('chip--active', hasSpecialtyTag(val, tag));
+      }
+    }
+
+    function updateProfileDirtyState() {
+      var m = masterState.master || {};
+      var isDirty =
+        document.getElementById('prof-name').value.trim() !== String(m.name || '').trim() ||
+        specInput.value.trim() !== String(m.specialty || '').trim() ||
+        document.getElementById('prof-address').value.trim() !== String(m.address || '').trim() ||
+        document.getElementById('prof-note').value.trim() !== String(m.note_for_clients || '').trim() ||
+        parseInt(document.getElementById('prof-buffer').value, 10) !== (Number(m.buffer_min) || 0) ||
+        document.getElementById('prof-timezone').value !== getMasterTimezone();
+
+      if (dirtyMarker) {
+        dirtyMarker.hidden = !isDirty;
+      }
+      if (saveBtn && !saveBtn.disabled) {
+        saveBtn.classList.toggle('btn--dirty', isDirty);
+        saveBtn.textContent = isDirty ? 'Сохранить изменения' : 'Сохранить профиль';
+      }
+    }
+
     document.getElementById('specialty-chips').addEventListener('click', function (e) {
       var chip = e.target.closest('[data-specialty]');
       if (!chip) {
         return;
       }
       window.AppUI.haptic.impact('light');
-      document.getElementById('prof-specialty').value = chip.getAttribute('data-specialty');
-      var all = document.querySelectorAll('#specialty-chips .chip');
-      for (var i = 0; i < all.length; i++) {
-        all[i].classList.toggle('chip--active', all[i] === chip);
-      }
+      var tag = chip.getAttribute('data-specialty');
+      specInput.value = toggleSpecialtyTag(specInput.value, tag);
+      syncSpecialtyChips();
+      updateProfileDirtyState();
     });
 
-    document.getElementById('profile-form').addEventListener('submit', async function (e) {
+    if (specInput) {
+      specInput.addEventListener('input', syncSpecialtyChips);
+    }
+    if (formEl) {
+      formEl.addEventListener('input', updateProfileDirtyState);
+      formEl.addEventListener('change', updateProfileDirtyState);
+    }
+
+    formEl.addEventListener('submit', async function (e) {
       e.preventDefault();
       if (!beginMasterAction()) {
         return;
       }
-      var saveBtn = document.getElementById('btn-save-profile');
       var payload = {
         name: document.getElementById('prof-name').value.trim(),
-        specialty: document.getElementById('prof-specialty').value.trim(),
+        specialty: specInput.value.trim(),
         address: document.getElementById('prof-address').value.trim(),
         note_for_clients: document.getElementById('prof-note').value.trim(),
         buffer_min: parseInt(document.getElementById('prof-buffer').value, 10),
@@ -1494,13 +1818,32 @@
         if (saveBtn && saveBtn.isConnected) {
           saveBtn.disabled = false;
           saveBtn.classList.remove('is-loading');
-          saveBtn.textContent = 'Сохранить профиль';
+          updateProfileDirtyState();
         }
       }
     });
   }
 
   /* ========================== SERVICES TAB ========================== */
+
+  function renderMasterServiceItemsHtml(list, queryStr) {
+    var q = String(queryStr || '').trim().toLowerCase();
+    var filtered = q
+      ? list.filter(function (s) { return String(s.title || '').toLowerCase().indexOf(q) !== -1; })
+      : list;
+
+    if (filtered.length === 0) {
+      return (
+        '<div class="card empty-state">' +
+          '<div class="empty-medallion empty-medallion--muted">' + ico('search', 24) + '</div>' +
+          '<h3 class="card__title">Ничего не найдено</h3>' +
+          '<p class="card__text">Попробуйте другое название или очистите поиск.</p>' +
+        '</div>'
+      );
+    }
+
+    return filtered.map(renderServiceCard).join('');
+  }
 
   function renderServicesTab() {
     var list = masterState.services;
@@ -1509,6 +1852,14 @@
 
     var headerBtnHtml = hasServices
       ? '<button type="button" class="btn btn--primary btn--sm" id="btn-add-service">' + ico('plus', 15) + '<span>Добавить</span></button>'
+      : '';
+
+    var searchHtml = list.length > 6
+      ? '<div class="search-box">' +
+          '<span class="search-box__icon">' + ico('search', 16) + '</span>' +
+          '<input class="input search-box__input" id="master-service-search" type="search" placeholder="Поиск услуги…" value="' + esc(masterState.serviceSearchQuery) + '" autocomplete="off">' +
+          '<button type="button" class="search-box__clear" id="master-service-search-clear" aria-label="Очистить"' + (masterState.serviceSearchQuery ? '' : ' hidden') + '>' + ico('x', 14) + '</button>' +
+        '</div>'
       : '';
 
     var listHtml = !hasServices
@@ -1520,7 +1871,7 @@
             '<button type="button" class="btn btn--primary" id="btn-empty-add-service">' + ico('plus', 16) + '<span>Добавить услугу</span></button>' +
           '</div>' +
         '</div>'
-      : '<div class="service-list">' + list.map(renderServiceCard).join('') + '</div>';
+      : '<div class="service-list" id="master-services-list">' + renderMasterServiceItemsHtml(list, masterState.serviceSearchQuery) + '</div>';
 
     var container = document.getElementById('master-content');
     container.innerHTML =
@@ -1528,11 +1879,12 @@
         '<div class="card__header card__header--tight">' +
           '<div>' +
             '<h2 class="card__title">Мои услуги</h2>' +
-            '<p class="card__text tabular">Активных: ' + activeCount + ' из ' + list.length + '</p>' +
+            '<p class="card__text tabular" id="master-services-count">Активных: ' + esc(activeCount) + ' из ' + esc(list.length) + '</p>' +
           '</div>' +
           headerBtnHtml +
         '</div>' +
       '</div>' +
+      searchHtml +
       listHtml;
 
     bindServicesEvents();
@@ -1553,10 +1905,10 @@
           '<div class="service-card__price">' + esc(formatPrice(srv.price)) + '</div>' +
         '</div>' +
         '<div class="service-card__actions">' +
-          '<label class="switch">' +
+          '<label class="switch" data-switch-wrap="' + esc(srv.id) + '">' +
             '<input type="checkbox" data-toggle-id="' + esc(srv.id) + '"' + checkedAttr + '>' +
             '<span class="switch__track"></span>' +
-            '<span>' + statusLabel + '</span>' +
+            '<span data-status-label="' + esc(srv.id) + '">' + statusLabel + '</span>' +
           '</label>' +
           '<button type="button" class="btn btn--secondary btn--sm" data-edit-id="' + esc(srv.id) + '">Изменить</button>' +
         '</div>' +
@@ -1574,45 +1926,105 @@
       emptyAddBtn.addEventListener('click', function () { openServiceModal(null); });
     }
 
-    var container = document.getElementById('master-content');
-    var editBtns = container.querySelectorAll('[data-edit-id]');
-    for (var i = 0; i < editBtns.length; i++) {
-      editBtns[i].addEventListener('click', function (e) {
-        var id = e.currentTarget.getAttribute('data-edit-id');
+    var listEl = document.getElementById('master-services-list');
+    if (listEl) {
+      listEl.addEventListener('click', function (e) {
+        var editBtn = e.target.closest('[data-edit-id]');
+        if (!editBtn || masterState.isSubmitting || window.AppUI.isBusy()) {
+          return;
+        }
+        var id = editBtn.getAttribute('data-edit-id');
         var found = masterState.services.find(function (s) { return s.id === id; });
         if (found) {
           openServiceModal(found);
         }
       });
+
+      listEl.addEventListener('change', function (e) {
+        var checkbox = e.target.closest('[data-toggle-id]');
+        if (checkbox) {
+          handleServiceToggle(checkbox);
+        }
+      });
     }
 
-    var toggles = container.querySelectorAll('[data-toggle-id]');
-    for (var j = 0; j < toggles.length; j++) {
-      toggles[j].addEventListener('change', handleServiceToggle);
+    var searchInput = document.getElementById('master-service-search');
+    var clearBtn = document.getElementById('master-service-search-clear');
+    if (searchInput && listEl) {
+      searchInput.addEventListener('input', function () {
+        masterState.serviceSearchQuery = searchInput.value;
+        if (clearBtn) {
+          clearBtn.hidden = !masterState.serviceSearchQuery;
+        }
+        listEl.innerHTML = renderMasterServiceItemsHtml(masterState.services, masterState.serviceSearchQuery);
+      });
+    }
+    if (clearBtn && searchInput && listEl) {
+      clearBtn.addEventListener('click', function () {
+        masterState.serviceSearchQuery = '';
+        searchInput.value = '';
+        clearBtn.hidden = true;
+        listEl.innerHTML = renderMasterServiceItemsHtml(masterState.services, '');
+        searchInput.focus();
+      });
     }
   }
 
-  async function handleServiceToggle(e) {
-    var checkbox = e.currentTarget;
+  async function handleServiceToggle(checkbox) {
     var nextActive = checkbox.checked;
     if (!beginMasterAction()) {
       checkbox.checked = !nextActive;
       return;
     }
     var serviceId = checkbox.getAttribute('data-toggle-id');
+    var cardEl = checkbox.closest('.service-card');
+    var switchWrap = checkbox.closest('.switch');
+    var labelEl = cardEl ? cardEl.querySelector('[data-status-label]') : null;
+
     window.AppUI.haptic.impact('light');
     checkbox.disabled = true;
+    if (cardEl) {
+      cardEl.classList.add('service-card--loading');
+    }
+    if (switchWrap) {
+      switchWrap.classList.add('is-loading');
+    }
 
     try {
       var res = await window.API.masterToggleService(serviceId, nextActive);
       masterState.services = res.services || masterState.services;
       endMasterAction();
-      if (isMasterScreenActive() && masterState.activeTab === 'services') {
-        renderServicesTab();
+
+      // In-place DOM update without full tab re-render (zero scroll jump)
+      if (cardEl && cardEl.isConnected) {
+        cardEl.classList.remove('service-card--loading');
+        cardEl.classList.toggle('service-card--inactive', !nextActive);
+      }
+      if (switchWrap && switchWrap.isConnected) {
+        switchWrap.classList.remove('is-loading');
+      }
+      if (labelEl && labelEl.isConnected) {
+        labelEl.textContent = nextActive ? 'Видна клиентам' : 'Скрыта';
+      }
+      if (checkbox && checkbox.isConnected) {
+        checkbox.disabled = false;
+        checkbox.checked = nextActive;
+      }
+
+      var countEl = document.getElementById('master-services-count');
+      if (countEl) {
+        var activeCount = masterState.services.filter(function (s) { return s.is_active; }).length;
+        countEl.textContent = 'Активных: ' + activeCount + ' из ' + masterState.services.length;
       }
       window.AppUI.showToast(nextActive ? 'Услуга включена' : 'Услуга скрыта');
     } catch (err) {
       endMasterAction();
+      if (cardEl && cardEl.isConnected) {
+        cardEl.classList.remove('service-card--loading');
+      }
+      if (switchWrap && switchWrap.isConnected) {
+        switchWrap.classList.remove('is-loading');
+      }
       if (checkbox && checkbox.isConnected) {
         checkbox.checked = !nextActive;
         checkbox.disabled = false;
@@ -1642,11 +2054,11 @@
         '<div class="form-row-2">' +
           '<div class="form-group">' +
             '<label class="form-label" for="srv-price">Цена (₽) *</label>' +
-            '<input class="input" id="srv-price" type="number" min="0" max="1000000" step="50" required placeholder="1500" value="' + esc(curPrice) + '">' +
+            '<input class="input" id="srv-price" type="number" inputmode="numeric" min="0" max="1000000" step="1" required placeholder="1500" value="' + esc(curPrice) + '">' +
           '</div>' +
           '<div class="form-group">' +
             '<label class="form-label" for="srv-duration">Длительность (мин) *</label>' +
-            '<input class="input" id="srv-duration" type="number" min="10" max="600" step="5" required value="' + esc(curDuration) + '">' +
+            '<input class="input" id="srv-duration" type="number" inputmode="numeric" min="10" max="600" step="1" required value="' + esc(curDuration) + '">' +
           '</div>' +
         '</div>' +
         '<div class="form-group">' +
